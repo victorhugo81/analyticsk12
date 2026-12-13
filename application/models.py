@@ -184,7 +184,7 @@ class User(db.Model, UserMixin):
         # email_enc (data at rest) and email_hash (lookup index) are deliberately keyed
         # differently — see utils.py.
         self.email_enc = encrypt_mail_password(value or '', current_app.config['DATA_ENCRYPTION_KEY'])
-        self.email_hash = hash_email(value or '', current_app.config['SECRET_KEY'])
+        self.email_hash = hash_email(value or '', current_app.config['BLIND_INDEX_KEY'])
     password = db.Column(db.String(255), nullable=False)
     must_change_password = db.Column(db.Boolean, default=False, nullable=False)
     failed_login_attempts = db.Column(db.Integer, default=0, nullable=False)
@@ -234,6 +234,45 @@ class User(db.Model, UserMixin):
     @property
     def is_locked(self):
         return bool(self.locked_until and self.locked_until > _utcnow())
+
+    # --- Flask-Login session hooks ---------------------------------------------
+    @property
+    def is_active(self):
+        """Overrides UserMixin's always-True default. UserMixin.is_authenticated
+        returns this value, so setting a user Inactive ends their existing
+        sessions too (login_required redirects them to /login on their next
+        request), not just their next login attempt."""
+        return self.status == 'Active'
+
+    @property
+    def _session_fingerprint(self):
+        """Short HMAC of the current password hash. It changes whenever the password
+        changes, so it's embedded in the session's user id (get_id) and checked in
+        load_from_session_id(): any password change or admin reset logs this user
+        out of every other session."""
+        import hmac, hashlib
+        from flask import current_app
+        return hmac.new(current_app.config['SECRET_KEY'].encode('utf-8'),
+                        (self.password or '').encode('utf-8'),
+                        hashlib.sha256).hexdigest()[:32]
+
+    def get_id(self):
+        return f"{self.id}:{self._session_fingerprint}"
+
+    @classmethod
+    def load_from_session_id(cls, session_id):
+        """Flask-Login user_loader body. Returns None (which logs the user out) for a
+        malformed id, an unknown user, or a fingerprint that no longer matches the
+        password. Sessions from before this format existed (a bare numeric id) also
+        get None, so everyone signs in once more after this change is deployed."""
+        import hmac
+        user_id, sep, fingerprint = (session_id or '').partition(':')
+        if not sep or not user_id.isdigit():
+            return None
+        user = db.session.get(cls, int(user_id))
+        if user is None or not hmac.compare_digest(user._session_fingerprint, fingerprint):
+            return None
+        return user
 
 
 class Role(db.Model):
@@ -385,7 +424,7 @@ class Student(db.Model):
         from application.utils import encrypt_mail_password, hash_ssid
         if value:
             self.ssid_enc = encrypt_mail_password(value, current_app.config['DATA_ENCRYPTION_KEY'])
-            self.ssid_hash = hash_ssid(value, current_app.config['SECRET_KEY'])
+            self.ssid_hash = hash_ssid(value, current_app.config['BLIND_INDEX_KEY'])
         else:
             self.ssid_enc = None
             self.ssid_hash = None
@@ -456,7 +495,7 @@ class Absence(db.Model):
         from application.utils import encrypt_mail_password, hash_ssid
         if value:
             self.ssid_enc = encrypt_mail_password(value, current_app.config['DATA_ENCRYPTION_KEY'])
-            self.ssid_hash = hash_ssid(value, current_app.config['SECRET_KEY'])
+            self.ssid_hash = hash_ssid(value, current_app.config['BLIND_INDEX_KEY'])
         else:
             self.ssid_enc = None
             self.ssid_hash = None

@@ -24,9 +24,9 @@ AnalyticsK12 is a K-12 school district analytics platform built with Flask and M
 - **Bulk CSV import** — Upload `sites.csv`, `demographics.csv`, `absences.csv`, `behavioral_incidents.csv`, `grades.csv`, `staff.csv`, `courses.csv`, `master_schedule.csv`, `students_schedule.csv`, `parents.csv`, and `users.csv` individually or together. Files are processed in dependency order automatically, with a processing modal and result summary shown for large uploads.
 - **FTP integration** — Configure an FTP server and schedule automatic imports with per-day-of-week scheduling, start/stop dates, and last-run status tracking.
 - **Organization settings** — Configure organization name, logo, SMTP email, FTP connection, academic calendar (current school year, first/last school day), graduation credit requirements, and dashboard card visibility.
-- **Role-based access control** — Admin, District Administrator, School Administrator, Teacher, and Staff roles with route-level enforcement. Only Admin and District Administrator can view data across every school; School Administrator can be assigned to more than one campus by an Admin/District Administrator, everyone else is scoped to their own site.
+- **Role-based access control** — Admin, District Administrator, School Administrator, Teacher, and Staff roles with route-level enforcement. Only Admin and District Administrator can view data across every school; School Administrator can be assigned to more than one campus by an Admin/District Administrator, everyone else is scoped to their own site. Only Admins can change a user's role, email, or password.
 - **Encrypted PII and credentials** — Email addresses (users, students, teachers, parents), phone numbers (parents, site principals), student statewide IDs (SSID), SMTP passwords, and FTP credentials all stored encrypted using Fernet symmetric encryption.
-- **Login security** — Rate limiting, account lockout after repeated failures, admin-initiated account unlock, forced password change on first login, minimum 12-character complexity requirement.
+- **Login security** — Rate limiting, account lockout after repeated failures, admin-initiated account unlock, forced password change on first login, minimum 12-character complexity requirement. Deactivating a user or changing their password signs them out of every existing session.
 - **Session-based global filters** — School year, site, snap date, and student status filters persist across all pages for the session.
 - **Upload log** — Every bulk import is logged with added/updated counts, uploader, timestamp, and error details.
 
@@ -129,7 +129,7 @@ Navigate to **Organization → Bulk Upload**. Drop one or more supported CSV fil
 | `students_schedule.csv` | Enroll or drop students from course sections |
 | `parents.csv` | Add or update parent/guardian contacts and link to students |
 | `grades.csv` | Add or update student course grade records; feeds the Grades tab, Graduation Status dashboard, and Early Warning's academic risk signal |
-| `users.csv` | Add or update system user accounts |
+| `users.csv` | Add or update system user accounts. Treated as the full roster: active users missing from the file are marked Inactive, except Admin accounts and the person running the import |
 
 Download column-reference templates from the upload page. All files accept UTF-8 or Windows (latin-1) encoding.
 
@@ -146,7 +146,12 @@ Graduation Status also depends on **Graduation Settings** (Organization → Grad
 - SMTP and FTP passwords encrypted at rest
 - Forced password change on first login for bulk-created users
 - Security headers applied via `after_request` in `main.py`
-- Site-scoped data access — non-Admin/District-Administrator roles can only view or export students, teachers, courses, and incidents at the school(s) they're assigned to, enforced server-side (not just hidden in the UI)
+- Site-scoped data access — non-Admin/District-Administrator roles can only view or export students, teachers, courses, incidents, parents, and interventions at the school(s) they're assigned to, enforced server-side (not just hidden in the UI)
+- User management writes are Admin-only — District and School Administrators can view user records, but can't change roles, emails, or passwords (a District Administrator can only assign a user's additional schools)
+- Sessions end when a user is deactivated or their password is changed or reset
+- FTPS connections verify the server certificate and hostname
+- CSV exports neutralize spreadsheet formulas (cells starting with `=`, `+`, `-`, `@`)
+- Sites and roles can't be deleted while users or student data still reference them, since the database would cascade-delete those records
 - Bulk student-data exports (`/students/export/csv`) are recorded in an audit log (who, when, filters used, record count) for FERPA accountability
 
 ---
@@ -162,13 +167,39 @@ gunicorn -w 4 "main:create_app('production')"
 > to `ProductionConfig` as well (see `config.py`), but don't rely on that fallback alone;
 > an explicit argument is the difference between "safe by default" and "safe on purpose."
 
+> **`TRUSTED_PROXY_COUNT`:** the command above serves gunicorn directly. In that setup, set
+> `TRUSTED_PROXY_COUNT=0`. The default (`1`) is only right behind exactly one reverse proxy
+> (Nginx, Apache, or a load balancer). Otherwise clients can spoof `X-Forwarded-For` and
+> bypass the login rate limit.
+
 Recommended `.env` additions for production:
 
 ```
 RATELIMIT_STORAGE_URI=redis://localhost:6379/0
+
+# Number of reverse proxies in front of gunicorn (default 1). Set to 0 if gunicorn is
+# exposed directly, or clients can spoof X-Forwarded-For to bypass login rate limiting.
+TRUSTED_PROXY_COUNT=1
+
+# Key for the email/SSID lookup hashes (defaults to SECRET_KEY). Before rotating
+# SECRET_KEY on an existing install, set this to the current SECRET_KEY value first,
+# or every login and every attendance join will stop matching.
+# BLIND_INDEX_KEY=<current SECRET_KEY>
 ```
 
+FTPS connections verify the server's TLS certificate against the system CA store. If your
+FTPS host uses a private CA, set `FTP_CA_BUNDLE=/path/to/ca.pem`.
+
 > Use Redis for the rate limiter in production — the default in-memory storage resets on every restart and does not scale across workers.
+
+### Upgrading to 2026.2.3
+
+- Everyone is signed out once after the upgrade, because the session format changed.
+- If your FTP server uses FTPS with a self-signed or private-CA certificate, the sync now fails
+  until you set `FTP_CA_BUNDLE`. A manual sync shows a certificate error on the upload page;
+  scheduled runs record an error status and log the details.
+- Check `TRUSTED_PROXY_COUNT` against your deployment (see above).
+- No database migration is needed.
 
 ---
 

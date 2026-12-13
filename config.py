@@ -18,6 +18,26 @@ class Config:
     #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     DATA_ENCRYPTION_KEY = os.environ.get('DATA_ENCRYPTION_KEY', 'dev-data-key-insecure')
 
+    # Key for the deterministic HMAC lookup indexes (User.email_hash for login,
+    # Student/Absence.ssid_hash for joins). Separate from SECRET_KEY so SECRET_KEY can be
+    # rotated without breaking every login and every Student<->Absence join; it defaults
+    # to SECRET_KEY only because that's what existing installs hashed with. To rotate
+    # SECRET_KEY on an existing install, first set BLIND_INDEX_KEY to the CURRENT
+    # SECRET_KEY value, then change SECRET_KEY. Changing BLIND_INDEX_KEY itself requires
+    # recomputing every *_hash column.
+    BLIND_INDEX_KEY = os.environ.get('BLIND_INDEX_KEY') or SECRET_KEY
+
+    # How many reverse proxies sit in front of the app and append X-Forwarded-For /
+    # X-Forwarded-Proto / X-Forwarded-Host (ProxyFix in main.py). Set to 0 if gunicorn is
+    # exposed directly — otherwise any client can spoof X-Forwarded-For and get a fresh
+    # login rate-limit bucket per request. Set to 1 behind a single Nginx/Apache/load
+    # balancer (the default, matching previous behavior).
+    TRUSTED_PROXY_COUNT = int(os.environ.get('TRUSTED_PROXY_COUNT', '1'))
+
+    # Optional CA bundle for verifying an FTPS server signed by a private CA
+    # (see utils.make_ftp_client). Unset = the system's default trust store.
+    FTP_CA_BUNDLE = os.environ.get('FTP_CA_BUNDLE') or None
+
     # Database connection string, with a fallback for development
     SQLALCHEMY_DATABASE_URI = os.environ.get('DATABASE_URL', 'sqlite:///app.db')
 

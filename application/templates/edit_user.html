@@ -147,11 +147,12 @@ document.getElementById('sendTempPasswordBtn').addEventListener('click', functio
     .then(r => r.json())
     .then(data => {
         resultDiv.style.display = 'block';
-        if (data.success) {
-            resultDiv.innerHTML = '<div class="alert alert-success text-sm py-2 mb-0">' + data.message + '</div>';
-        } else {
-            resultDiv.innerHTML = '<div class="alert alert-danger text-sm py-2 mb-0">' + data.message + '</div>';
-        }
+        // data.message can contain the user's email — build the alert with
+        // textContent so it's never parsed as HTML.
+        const alertDiv = document.createElement('div');
+        alertDiv.className = 'alert ' + (data.success ? 'alert-success' : 'alert-danger') + ' text-sm py-2 mb-0';
+        alertDiv.textContent = data.message;
+        resultDiv.replaceChildren(alertDiv);
     })
     .catch(() => {
         resultDiv.style.display = 'block';

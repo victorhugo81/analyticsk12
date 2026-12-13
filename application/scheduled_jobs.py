@@ -19,7 +19,7 @@ def run_org_ftp_schedule():
     with scheduler.app.app_context():
         from flask import current_app
         from application.models import Organization, BulkUploadLog, User, Site
-        from application.utils import decrypt_mail_password, hash_email
+        from application.utils import decrypt_mail_password, hash_email, make_ftp_client
         from application.routes import (
             _process_sites_rows, _process_student_rows, _process_staff_rows,
             _process_courses_rows, _process_master_schedule_rows,
@@ -42,7 +42,7 @@ def run_org_ftp_schedule():
         # data_key decrypts FTP credentials (data at rest); secret_key hashes emails for
         # the User lookup index — deliberately different keys, see utils.py.
         data_key   = current_app.config['DATA_ENCRYPTION_KEY']
-        secret_key = current_app.config['SECRET_KEY']
+        secret_key = current_app.config['BLIND_INDEX_KEY']
         ftp_host = decrypt_mail_password(org.ftp_host_enc or '', data_key)
         username = decrypt_mail_password(org.ftp_username_enc or '', data_key)
         password = decrypt_mail_password(org.ftp_password_enc or '', data_key)
@@ -80,7 +80,7 @@ def run_org_ftp_schedule():
         parents_skip_detail = None
 
         try:
-            ftp = ftplib.FTP_TLS() if use_tls else ftplib.FTP()
+            ftp = make_ftp_client(use_tls, current_app.config.get('FTP_CA_BUNDLE'))
             ftp.connect(ftp_host, port, timeout=30)
             ftp.login(username, password)
             if use_tls:
@@ -242,71 +242,88 @@ def run_org_ftp_schedule():
                 pass  # parents.csv absent — skip
 
             # --- users.csv ---
+            # Optional like every other file (see CLAUDE.md "FTP sync treats every file as
+            # optional" and the manual sync in routes.py): a district that doesn't publish
+            # users.csv shouldn't have every scheduled run logged as an error.
+            users_found = True
             user_buf = io.BytesIO()
-            ftp.retrbinary(f'RETR {users_path}', user_buf.write)
+            try:
+                ftp.retrbinary(f'RETR {users_path}', user_buf.write)
+            except ftplib.error_perm:
+                users_found = False
             ftp.quit()
 
-            user_buf.seek(0)
-            rows = list(csv.DictReader(user_buf.read().decode('UTF-8').splitlines()))
-            total_records = len(rows)
+            if users_found:
+                user_buf.seek(0)
+                _raw = user_buf.read()
+                try:
+                    _text = _raw.decode('utf-8-sig')
+                except UnicodeDecodeError:
+                    _text = _raw.decode('latin-1')
+                rows = list(csv.DictReader(_text.splitlines()))
+                total_records = len(rows)
 
-            # First pass: validate all rows and collect emails
-            csv_emails = set()
-            for row in rows:
-                if not all([row.get('first_name'), row.get('last_name'), row.get('email'),
-                            row.get('role_id'), row.get('site_name'), row.get('rm_num')]):
-                    raise ValueError('Some rows are missing required fields.')
-                site = Site.query.filter_by(site_name=row['site_name']).first()
-                if not site:
-                    raise ValueError(f"Site '{row['site_name']}' not found.")
-                csv_emails.add(row['email'].strip().lower())
+                # First pass: validate all rows and collect emails
+                csv_emails = set()
+                for row in rows:
+                    if not all([row.get('first_name'), row.get('last_name'), row.get('email'),
+                                row.get('role_id'), row.get('site_name'), row.get('rm_num')]):
+                        raise ValueError('Some rows are missing required fields.')
+                    site = Site.query.filter_by(site_name=row['site_name']).first()
+                    if not site:
+                        raise ValueError(f"Site '{row['site_name']}' not found.")
+                    csv_emails.add(row['email'].strip().lower())
 
-            # Second pass: upsert users
-            for row in rows:
-                site = Site.query.filter_by(site_name=row['site_name']).first()
-                existing = User.query.filter_by(email_hash=hash_email(row['email'].strip(), secret_key)).first()
-                if existing:
-                    existing.first_name  = row['first_name']
-                    existing.middle_name = row.get('middle_name') or None
-                    existing.last_name   = row['last_name']
-                    existing.rm_num      = row.get('rm_num') or existing.rm_num
-                    existing.role_id     = int(row['role_id'])
-                    existing.site_id     = site.id
-                    existing.status      = row.get('status') or 'Active'
-                    users_updated += 1
-                else:
-                    db.session.add(User(
-                        first_name=row['first_name'],
-                        middle_name=row.get('middle_name'),
-                        last_name=row['last_name'],
-                        email=row['email'].strip(),
-                        status=row.get('status', 'Active'),
-                        password=generate_password_hash(secrets.token_urlsafe(16)),
-                        must_change_password=True,
-                        rm_num=row.get('rm_num'),
-                        role_id=row['role_id'],
-                        site_id=site.id
-                    ))
-                    users_added += 1
+                # Second pass: upsert users
+                for row in rows:
+                    site = Site.query.filter_by(site_name=row['site_name']).first()
+                    existing = User.query.filter_by(email_hash=hash_email(row['email'].strip(), secret_key)).first()
+                    if existing:
+                        existing.first_name  = row['first_name']
+                        existing.middle_name = row.get('middle_name') or None
+                        existing.last_name   = row['last_name']
+                        existing.rm_num      = row.get('rm_num') or existing.rm_num
+                        existing.role_id     = int(row['role_id'])
+                        existing.site_id     = site.id
+                        existing.status      = row.get('status') or 'Active'
+                        users_updated += 1
+                    else:
+                        db.session.add(User(
+                            first_name=row['first_name'],
+                            middle_name=row.get('middle_name'),
+                            last_name=row['last_name'],
+                            email=row['email'].strip(),
+                            status=row.get('status', 'Active'),
+                            password=generate_password_hash(secrets.token_urlsafe(16)),
+                            must_change_password=True,
+                            rm_num=row.get('rm_num'),
+                            role_id=row['role_id'],
+                            site_id=site.id
+                        ))
+                        users_added += 1
 
-            # Third pass: deactivate users absent from the CSV
-            sched_csv_hashes = {hash_email(e, secret_key) for e in csv_emails}
-            for user in User.query.filter(User.status == 'Active').all():
-                if user.email_hash not in sched_csv_hashes:
-                    user.status = 'Inactive'
+                # Third pass: deactivate users absent from the CSV
+                sched_csv_hashes = {hash_email(e, secret_key) for e in csv_emails}
+                # Admin accounts are never swept — see the matching note in
+                # routes.bulk_upload_users(): an export without them would lock every
+                # Admin out on the next scheduled run.
+                for user in User.query.filter(User.status == 'Active').all():
+                    if user.email_hash not in sched_csv_hashes and not user.is_admin:
+                        user.status = 'Inactive'
 
-            db.session.commit()
+                db.session.commit()
 
             org.ftp_last_run_at     = datetime.now(timezone.utc)
             org.ftp_last_run_status = 'success'
             db.session.add(org)
-            db.session.add(BulkUploadLog(
-                filename='[FTP] [Scheduled] users.csv',
-                total_records=total_records,
-                users_added=users_added,
-                users_updated=users_updated,
-                status='success'
-            ))
+            if users_found:
+                db.session.add(BulkUploadLog(
+                    filename='[FTP] [Scheduled] users.csv',
+                    total_records=total_records,
+                    users_added=users_added,
+                    users_updated=users_updated,
+                    status='success'
+                ))
             db.session.commit()
             logger.info(
                 'Scheduled FTP import: users +%d/~%d, sites +%d/~%d, demographics +%d/~%d (%d skipped), '

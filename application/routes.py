@@ -6,14 +6,13 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from .models import User, Role, Site, Notification, Organization, BulkUploadLog, AuditLog, Student, Teacher, Course, Parent, Absence, Incident, Grade, student_course, GraduationRequirement, StudentSubjectCredits, Intervention
 from .forms import LoginForm, UserForm, RoleForm, SiteForm, NotificationForm, OrganizationForm, EmailConfigForm, StudentForm, TeacherForm, CourseForm, ParentForm, GraduationRequirementForm, InterventionForm
-from .utils import validate_password, validate_file_upload, encrypt_mail_password, decrypt_mail_password, hash_email, hash_ssid
+from .utils import validate_password, validate_file_upload, encrypt_mail_password, decrypt_mail_password, hash_email, hash_ssid, make_ftp_client
 from .email_utils import send_temp_password_email, send_password_updated_email
 from main import db, login_manager, mail, limiter, scheduler
 from flask_mail import Message
 from datetime import datetime, timedelta, timezone
-import time, os, re, csv, logging, secrets, ftplib, io, socket
+import time, os, re, csv, logging, secrets, ftplib, io, socket, ssl
 from sqlalchemy.sql import func
-from flask_caching import Cache
 from sqlalchemy import case
 from sqlalchemy.orm import joinedload
 
@@ -21,24 +20,6 @@ from sqlalchemy.orm import joinedload
 # its own logger name so these can be filtered/shipped separately from general app logs
 # for incident-response visibility. Never logs passwords or password hashes.
 security_logger = logging.getLogger('security')
-
-# Cache configuration for storing database query results
-# Using simple cache type with 2-hour expiration for assigned users query
-cache = Cache(config={'CACHE_TYPE': 'simple'})
-
-# Cached function to retrieve users with specific roles (1 and 2)
-# This avoids repeated database queries for frequently accessed user data
-@cache.cached(timeout=7200, key_prefix='assigned_users')
-def get_assigned_users():
-    """
-    Retrieve all users with role IDs 1 or 2 from the database.
-    Results are cached for 2 hours to improve performance.
-    
-    Returns:
-        list: List of User objects with role_id 1 or 2
-    """
-    return User.query.filter(User.role_id.in_([1, 2])).all()
-
 
 # Create a Blueprint for organizing routes
 # This allows for modular application structure and route organization
@@ -133,6 +114,58 @@ def set_session_defaults():
             session['active_site_filter'] = str(current_user.site_id)
 
 
+_MAX_PER_PAGE = 100  # the largest "rows per page" option any list template offers
+
+
+def _page_args(page_parameter='page', per_page_parameter='per_page'):
+    """get_page_args() with per_page clamped to 1.._MAX_PER_PAGE and page >= 1.
+    Unclamped, ?per_page=1000000 dumps a whole table (e.g. every student or parent
+    at once) in one request."""
+    page, per_page, _ = get_page_args(page_parameter=page_parameter, per_page_parameter=per_page_parameter)
+    page = max(page or 1, 1)
+    per_page = min(max(per_page or 10, 1), _MAX_PER_PAGE)
+    return page, per_page, (page - 1) * per_page
+
+
+def _default_schoolyr():
+    """Fallback school year when the session has none (i.e. no Student rows exist yet):
+    the Organization's configured current year, else the year implied by today's date
+    (July onward = the year starting now). Replaces a hardcoded '2025-2026' that would
+    have silently gone stale."""
+    org = db.session.get(Organization, 1)
+    if org and org.current_school_year:
+        return org.current_school_year
+    today = datetime.now().date()
+    start = today.year if today.month >= 7 else today.year - 1
+    return f'{start}-{start + 1}'
+
+
+# The roles seeded by installation/seed_data.py that the app's permission checks are
+# keyed on by name (User.is_admin etc.) — renaming or deleting one would silently
+# change who has access. Compared by name, never by id (see CLAUDE.md).
+_SYSTEM_ROLE_NAMES = {'admin', 'district administrator', 'school administrator', 'teacher', 'staff'}
+
+
+def _is_system_role(role):
+    return (role.role_name or '').strip().lower() in _SYSTEM_ROLE_NAMES
+
+
+def _redirect_back():
+    """Redirect to the referring page, but only if it's on this site.
+
+    The global filter links bounce back to wherever the user came from; trusting
+    request.referrer blindly made them an open redirect (a link on another site to
+    /set_school_year would send the user straight back to that site). Only the
+    referrer's path and query string are reused, never its host.
+    """
+    from urllib.parse import urlsplit
+    ref = urlsplit(request.referrer or '')
+    if ref.netloc == request.host and ref.scheme in ('http', 'https') \
+            and ref.path.startswith('/') and not ref.path.startswith('//'):
+        return redirect(ref.path + (f'?{ref.query}' if ref.query else ''))
+    return redirect(url_for('routes.index'))
+
+
 @routes_blueprint.route('/set_school_year')
 @login_required
 def set_school_year():
@@ -144,7 +177,7 @@ def set_school_year():
                 .distinct().order_by(Student.schoolyr.desc()).first()
         yr = row[0] if row else ''
     session['active_schoolyr'] = yr
-    return redirect(request.referrer or url_for('routes.index'))
+    return _redirect_back()
 
 
 @routes_blueprint.route('/set_site_filter')
@@ -156,14 +189,14 @@ def set_site_filter():
         if sf not in allowed:
             sf = str(current_user.site_id)
     session['active_site_filter'] = sf
-    return redirect(request.referrer or url_for('routes.index'))
+    return _redirect_back()
 
 
 @routes_blueprint.route('/set_snap_date')
 @login_required
 def set_snap_date():
     session['active_snap_date'] = request.args.get('d', '').strip()
-    return redirect(request.referrer or url_for('routes.index'))
+    return _redirect_back()
 
 
 @routes_blueprint.route('/set_status_filter')
@@ -173,7 +206,7 @@ def set_status_filter():
     if sf not in ('active', 'inactive', 'all'):
         sf = 'active'
     session['active_status_filter'] = sf
-    return redirect(request.referrer or url_for('routes.index'))
+    return _redirect_back()
 
 
 # *****************************************************************
@@ -227,6 +260,9 @@ def set_password():
             current_app.logger.error(f"set_password failed for user {current_user.id}: {e}", exc_info=True)
             flash('An error occurred while saving your password. Please try again.', 'danger')
             return render_template('change_password.html', organization_name=organization_name)
+        # The new password changes User.get_id()'s fingerprint, which ends every
+        # session for this user (see User.load_from_session_id) — re-issue this one.
+        login_user(current_user._get_current_object())
         flash('Password updated successfully. Welcome!', 'success')
         return redirect(url_for('routes.index'))
 
@@ -242,12 +278,13 @@ def load_user(user_id):
     Loads a user from the database for session management.
     
     Args:
-        user_id (str): The user ID to load from database
-        
+        user_id (str): The session id from User.get_id() ("<id>:<fingerprint>")
+
     Returns:
-        User: The User object for the specified ID
+        User | None: the user, or None if the session is stale (see
+        User.load_from_session_id) — which logs them out
     """
-    return db.session.get(User, int(user_id))
+    return User.load_from_session_id(user_id)
 
 # ****************** Admin *******************************
 def is_admin():
@@ -369,7 +406,7 @@ def login():
 
     form = LoginForm()
     if form.validate_on_submit():
-        _key = current_app.config['SECRET_KEY']
+        _key = current_app.config['BLIND_INDEX_KEY']
         user = User.query.filter_by(email_hash=hash_email(form.email.data, _key)).first()
 
         # Check lockout before verifying the password
@@ -678,6 +715,9 @@ def profile():
             current_user.must_change_password = False
             try:
                 db.session.commit()
+                # Keep this session; every other session for this user is ended by
+                # the password fingerprint change (see User.load_from_session_id).
+                login_user(current_user._get_current_object())
                 flash('Password updated successfully!', 'success')
             except Exception as e:
                 db.session.rollback()
@@ -705,7 +745,7 @@ def users():
     if not (current_user.is_admin or current_user.is_tech_role):
         abort(403)
 
-    page, per_page, offset = get_page_args(page_parameter="page", per_page_parameter="per_page")
+    page, per_page, offset = _page_args()
     search = request.args.get('search', '').strip()
     site_filter = request.args.get('site_filter', '').strip()
     role_filter = request.args.get('role_filter', '').strip()
@@ -762,7 +802,7 @@ def add_user():
     form.sites.choices = [(site.id, site.site_name) for site in Site.query.all()]
     if form.validate_on_submit():
         # Check if a user with the same email already exists
-        _key = current_app.config['SECRET_KEY']
+        _key = current_app.config['BLIND_INDEX_KEY']
         existing_user = User.query.filter_by(email_hash=hash_email(form.email.data, _key)).first()
         if existing_user:
             flash('A user with this email already exists. Please use a different email.', 'danger')
@@ -841,9 +881,35 @@ def edit_user(user_id):
         # SelectMultipleField.process_data expects raw ids, not Site objects —
         # obj=user above can't populate this from the `sites` relationship.
         form.sites.data = [s.id for s in user.sites]
+    if not current_user.is_admin:
+        # Non-Admins (District/School Administrator via is_tech_role) get a
+        # read-only view — edit_user.html renders every field readonly/disabled
+        # for them except "Additional Schools", which only a District
+        # Administrator may change. Enforce exactly that server-side: trusting
+        # the posted form here would let a School Administrator set their own
+        # role_id to Admin, or change an Admin's email/password and take over
+        # the account. CSRF is already validated globally by CSRFProtect.
+        if request.method == 'POST':
+            if not current_user.is_district_admin:
+                abort(403)
+            try:
+                new_site_ids = {int(i) for i in request.form.getlist('sites')}
+            except ValueError:
+                abort(400)
+            if new_site_ids != {s.id for s in user.sites}:
+                user.sites = Site.query.filter(Site.id.in_(new_site_ids)).all() if new_site_ids else []
+                db.session.commit()
+                security_logger.info(
+                    'User site assignments changed: user_id=%s by=%s sites=%s',
+                    user.id, current_user.id, sorted(new_site_ids)
+                )
+                flash('User updated successfully!', 'success')
+                return redirect(url_for('routes.users'))
+            flash('No changes were made.', 'info')
+        return render_template('edit_user.html', form=form, user=user)
     if form.validate_on_submit():
         # Check if a user with the same email already exists
-        _key = current_app.config['SECRET_KEY']
+        _key = current_app.config['BLIND_INDEX_KEY']
         existing_user = User.query.filter(
             User.email_hash == hash_email(form.email.data, _key),
             User.id != user.id
@@ -878,16 +944,12 @@ def edit_user(user_id):
         if user.role_id != form.role_id.data:
             user.role_id = form.role_id.data
             changes_made = True
-        # Only Admin/District Administrator may reassign which schools a user
-        # can access — a School Administrator reaching this page via
-        # is_tech_role can view/edit their own basic info but not grant
-        # themselves (or anyone else) additional sites.
-        if current_user.is_admin or current_user.is_district_admin:
-            new_site_ids = set(form.sites.data or [])
-            current_site_ids = {s.id for s in user.sites}
-            if new_site_ids != current_site_ids:
-                user.sites = Site.query.filter(Site.id.in_(new_site_ids)).all() if new_site_ids else []
-                changes_made = True
+        # Only Admins reach this point (non-Admins are handled above).
+        new_site_ids = set(form.sites.data or [])
+        current_site_ids = {s.id for s in user.sites}
+        if new_site_ids != current_site_ids:
+            user.sites = Site.query.filter(Site.id.in_(new_site_ids)).all() if new_site_ids else []
+            changes_made = True
         # Validate and update password only if provided
         password_changed = False
         if form.password.data:
@@ -903,6 +965,9 @@ def edit_user(user_id):
         # Commit changes only if any were made
         if changes_made:
             db.session.commit()
+            if password_changed and user.id == current_user.id:
+                # An Admin resetting their own password here keeps this session.
+                login_user(user)
             if password_changed:
                 send_password_updated_email(user)
             flash('User updated successfully!', 'success')
@@ -1613,7 +1678,7 @@ def _process_absence_rows(rows):
             skipped += 1
             continue
 
-        dedup_key = (site_id, hash_ssid(ssid, current_app.config['SECRET_KEY']), abs_date, period)
+        dedup_key = (site_id, hash_ssid(ssid, current_app.config['BLIND_INDEX_KEY']), abs_date, period)
         if dedup_key in existing_set:
             skipped += 1
             continue
@@ -2170,7 +2235,7 @@ def bulk_upload_users():
                 _raise_if_row_errors(row_errors, len(rows))
 
                 # Upsert users
-                _bulk_key = current_app.config['SECRET_KEY']
+                _bulk_key = current_app.config['BLIND_INDEX_KEY']
                 for row in rows:
                     site_id = site_cache[row['site_name'].strip()]
                     existing_user = User.query.filter_by(email_hash=hash_email(row['email'].strip(), _bulk_key)).first()
@@ -2201,9 +2266,15 @@ def bulk_upload_users():
                 # Flush pending inserts/updates, then deactivate absent users
                 db.session.flush()
                 csv_email_hashes = {hash_email(e, _bulk_key) for e in csv_emails}
+                # Never sweep Admin accounts (or the uploader): SIS staff exports
+                # usually don't list them, and deactivating every Admin would lock
+                # the district out of this app. Admins are deactivated by hand.
+                admin_role_ids = db.session.query(Role.id).filter(func.lower(Role.role_name) == 'admin')
                 deactivated = User.query.filter(
                     User.status == 'Active',
-                    ~User.email_hash.in_(csv_email_hashes)
+                    ~User.email_hash.in_(csv_email_hashes),
+                    ~User.role_id.in_(admin_role_ids),
+                    User.id != current_user.id,
                 ).update({'status': 'Inactive'}, synchronize_session=False)
 
                 db.session.commit()
@@ -2359,7 +2430,7 @@ def ftp_bulk_upload_users():
     # utils.py. Declared unconditionally since secret_key is needed below regardless of
     # whether `org` has saved FTP credentials to fall back to.
     data_key   = current_app.config['DATA_ENCRYPTION_KEY']
-    secret_key = current_app.config['SECRET_KEY']
+    secret_key = current_app.config['BLIND_INDEX_KEY']
 
     # Fall back to saved org credentials (decrypt) if form fields are blank
     org = db.session.get(Organization, 1)
@@ -2411,7 +2482,7 @@ def ftp_bulk_upload_users():
     grad_recompute_needed = False
 
     try:
-        ftp = ftplib.FTP_TLS() if use_tls else ftplib.FTP()
+        ftp = make_ftp_client(use_tls, current_app.config.get('FTP_CA_BUNDLE'))
         ftp.connect(ftp_host, port, timeout=30)
         ftp.login(ftp_username, ftp_password)
         if use_tls:
@@ -2683,8 +2754,10 @@ def ftp_bulk_upload_users():
 
             # Third pass: deactivate users absent from the CSV
             ftp_csv_hashes = {hash_email(e, secret_key) for e in csv_emails}
+            # Admin accounts (and the user running the sync) are never swept — see
+            # the matching note in bulk_upload_users().
             for user in User.query.filter(User.status == 'Active').all():
-                if user.email_hash not in ftp_csv_hashes:
+                if user.email_hash not in ftp_csv_hashes and not user.is_admin and user.id != current_user.id:
                     user.status = 'Inactive'
                     users_deactivated += 1
 
@@ -2733,7 +2806,10 @@ def ftp_bulk_upload_users():
 
     except (ftplib.Error, OSError, EOFError, UnicodeDecodeError, ValueError) as e:
         db.session.rollback()
-        if isinstance(e, socket.gaierror):
+        if isinstance(e, ssl.SSLCertVerificationError):
+            friendly = (f"The FTPS certificate for '{ftp_host}' could not be verified ({e.verify_message}). "
+                        "If the server uses a private CA, set FTP_CA_BUNDLE to its CA file.")
+        elif isinstance(e, socket.gaierror):
             friendly = f"Cannot reach FTP host '{ftp_host}'. Check that the hostname is correct and the server is reachable."
         elif isinstance(e, ConnectionRefusedError):
             friendly = f"Connection refused by '{ftp_host}:{port}'. Check the port number and that the FTP service is running."
@@ -2868,7 +2944,7 @@ def roles():
     current_page_name = page_names.get(current_path, 'Unknown Page')
     is_admin()  # Ensure only admins can access this route
     # Get the page number and per_page from the query parameters, default to 10 for per_page
-    page, per_page, offset = get_page_args(page_parameter="page", per_page_parameter="per_page")
+    page, per_page, offset = _page_args()
     # Query the users
     total = Role.query.count()
     roles = Role.query.order_by(Role.id.asc()).offset(offset).limit(per_page).all()    
@@ -2912,13 +2988,11 @@ def add_role():
 @login_required
 def edit_role(role_id):
     is_admin()  # Ensure only admins can access this route
-    
-    # Restrict editing roles with IDs 1, 2, 3, 4, 5
-    if role_id in {1, 2, 3, 4, 5}:
+    role = Role.query.get_or_404(role_id)
+    if _is_system_role(role):
         flash('You are not allowed to edit this role.', 'danger')
         return redirect(url_for('routes.roles'))
 
-    role = Role.query.get_or_404(role_id)
     form = RoleForm(obj=role)
     if form.validate_on_submit():
         # Check for duplicate entries
@@ -2945,12 +3019,16 @@ def edit_role(role_id):
 def delete_role(role_id):
     is_admin()  # Ensure only admins can access this route
 
-    # Restrict deleting roles with IDs 1, 2, 3, 4, 5
-    if role_id in {1, 2, 3, 4, 5}:
+    role = Role.query.get_or_404(role_id)
+    if _is_system_role(role):
         flash('You are not allowed to delete this role.', 'danger')
         return redirect(url_for('routes.roles'))
-    
-    role = Role.query.get_or_404(role_id)
+    # User.role_id is ON DELETE CASCADE at the DB level — deleting a role that's
+    # still assigned would silently delete every one of those user accounts.
+    assigned = User.query.filter_by(role_id=role.id).count()
+    if assigned:
+        flash(f'This role is still assigned to {assigned} user(s). Reassign them before deleting it.', 'danger')
+        return redirect(url_for('routes.roles'))
     db.session.delete(role)
     db.session.commit()
     flash('Role deleted successfully!', 'warning')
@@ -2968,7 +3046,7 @@ def sites():
     current_page_name = page_names.get(current_path, 'Unknown Page')
     is_admin()  # Ensure only admins can access this route
     # Get the page number and per_page from the query parameters, default to 10 for per_page
-    page, per_page, offset = get_page_args(page_parameter="page", per_page_parameter="per_page")
+    page, per_page, offset = _page_args()
     # Query the users
     total = Site.query.count()
     sites = Site.query.order_by(Site.id.asc()).offset(offset).limit(per_page).all()
@@ -3079,6 +3157,20 @@ def edit_site(site_id):
 def delete_site(site_id):
     is_admin()  # Ensure only admins can access this route
     site = Site.query.get_or_404(site_id)
+    # Every table below references site.id with ON DELETE CASCADE, so deleting a site
+    # that's in use would silently wipe its users, students (and their interventions),
+    # absences, teachers and courses. Only allow deleting an empty site.
+    in_use = [(label, n) for label, n in (
+        ('users',    User.query.filter_by(site_id=site.id).count()),
+        ('students', Student.query.filter_by(site_id=site.id).count()),
+        ('absences', Absence.query.filter_by(site_id=site.id).count()),
+        ('teachers', Teacher.query.filter_by(site_id=site.id).count()),
+        ('courses',  Course.query.filter_by(site_id=site.id).count()),
+    ) if n]
+    if in_use:
+        detail = ', '.join(f'{n} {label}' for label, n in in_use)
+        flash(f'This site still has {detail}. Reassign or remove them before deleting the site.', 'danger')
+        return redirect(url_for('routes.sites'))
     db.session.delete(site)
     db.session.commit()
     flash('Site deleted successfully!', 'warning')
@@ -3096,7 +3188,7 @@ def notifications():
     current_page_name = page_names.get(current_path, 'Unknown Page')
     is_admin()  # Ensure only admins can access this route
     # Get the page number and per_page from the query parameters, default to 10 for per_page
-    page, per_page, offset = get_page_args(page_parameter="page", per_page_parameter="per_page")
+    page, per_page, offset = _page_args()
     # Query the users
     total = Notification.query.count()
     notifications = Notification.query.offset(offset).limit(per_page).all()
@@ -3230,7 +3322,7 @@ _GRADE_LIST = ['TK', 'KN', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '1
 @routes_blueprint.route('/students', methods=['GET'])
 @login_required
 def students():
-    page, per_page, offset = get_page_args(page_parameter='page', per_page_parameter='per_page')
+    page, per_page, offset = _page_args()
     search          = request.args.get('search', '').strip()
     _url_site       = request.args.get('site_filter', '').strip()
     site_filter     = _url_site if _url_site else session.get('active_site_filter', '')
@@ -3316,6 +3408,19 @@ def students():
         schoolyr_filter=schoolyr_filter)
 
 
+_CSV_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
+
+
+def _csv_safe(value):
+    """Neutralize spreadsheet formula injection (OWASP "CSV injection"): a text cell
+    starting with = + - @ (or tab/CR) is executed as a formula when the export is
+    opened in Excel/Sheets, and these values come from imported SIS CSVs. Prefixing a
+    single quote makes the spreadsheet treat it as literal text."""
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 @routes_blueprint.route('/students/export/csv')
 @login_required
 def students_export_csv():
@@ -3382,7 +3487,7 @@ def students_export_csv():
                 'Date of Birth','Grad Year','Ethnicity','English Status','FRM','Disability',
                 'Foster','Migrant','Homeless','504 Plan','Site','School Year','Status'])
     for s in rows:
-        w.writerow([
+        w.writerow([_csv_safe(v) for v in [
             s.last_name, s.first_name, s.middle_name or '',
             s.student_id, s.ssid or '', s.grade,
             _gen.get(s.gender, s.gender or ''),
@@ -3396,7 +3501,7 @@ def students_export_csv():
             'Yes' if s.dwelling else 'No',
             'Yes' if s.sed504  else 'No',
             s.site.site_name, s.schoolyr or '', s.status,
-        ])
+        ]])
     db.session.add(AuditLog(
         user_id=current_user.id,
         action='student_export_csv',
@@ -3549,18 +3654,22 @@ def student_details(student_id):
 @routes_blueprint.route('/student-grades', methods=['GET'])
 @login_required
 def student_grades():
-    page, per_page, offset = get_page_args(page_parameter='page', per_page_parameter='per_page')
+    page, per_page, offset = _page_args()
     search        = request.args.get('search', '').strip()
     site_filter   = session.get('active_site_filter', '')
-    schoolyr      = session.get('active_schoolyr', '') or '2025-2026'
+    schoolyr      = session.get('active_schoolyr', '') or _default_schoolyr()
     term_filter   = request.args.get('term', '').strip()
     grade_filter  = request.args.get('grade_letter', '').strip()
     course_filter = request.args.get('course', '').strip()
     has_criteria  = bool(search or term_filter or grade_filter or course_filter)
 
     if has_criteria:
+        # Student is one row per (student_id, schoolyr) — joining on student_id alone
+        # repeated every grade once per year the student has a record, and let the
+        # site filter match a prior year's site. Pin the join to the same year.
         query = (db.session.query(Grade, Student)
-                 .join(Student, Student.student_id == Grade.grades_stuid)
+                 .join(Student, db.and_(Student.student_id == Grade.grades_stuid,
+                                        Student.schoolyr == schoolyr))
                  .filter(Grade.grades_courseyr == schoolyr))
 
         if search:
@@ -3911,12 +4020,12 @@ def enrollment():
 @routes_blueprint.route('/early-warning')
 @login_required
 def early_warning():
-    schoolyr     = session.get('active_schoolyr', '') or '2025-2026'
+    schoolyr     = session.get('active_schoolyr', '') or _default_schoolyr()
     site_filter  = session.get('active_site_filter', '')
     risk_filter  = request.args.get('risk_filter',  '').strip()
     grade_filter = request.args.get('grade_filter', '').strip()
     today        = datetime.now().date()
-    page, per_page, _ = get_page_args(page_parameter='page', per_page_parameter='per_page')
+    page, per_page, _ = _page_args()
 
     # Base student query — active students only
     sq = Student.query.filter(
@@ -4061,7 +4170,7 @@ _INTERVENTION_CATEGORIES = ['Attendance', 'Behavior', 'Academic']
 @routes_blueprint.route('/interventions', methods=['GET'])
 @login_required
 def interventions():
-    page, per_page, offset = get_page_args(page_parameter='page', per_page_parameter='per_page')
+    page, per_page, offset = _page_args()
     search           = request.args.get('search', '').strip()
     tier_filter      = request.args.get('tier_filter', '').strip()
     category_filter  = request.args.get('category_filter', '').strip()
@@ -4089,7 +4198,10 @@ def interventions():
                  .offset(offset).limit(per_page).all())
     pagination = Pagination(page=page, per_page=per_page, total=total, css_framework='bootstrap5')
 
-    active_count = Intervention.query.filter(Intervention.status == 'Active').count()
+    active_q = Intervention.query.filter(Intervention.status == 'Active')
+    if site_filter:
+        active_q = active_q.join(Student, Intervention.student_id == Student.id).filter(Student.site_id == site_filter)
+    active_count = active_q.count()
 
     return render_template('interventions.html',
         rows=rows, pagination=pagination, per_page=per_page, total=total,
@@ -4103,6 +4215,7 @@ def interventions():
 @login_required
 def add_intervention(student_id):
     student = Student.query.get_or_404(student_id)
+    require_site_access(student.site_id)
     form = InterventionForm()
     if form.validate_on_submit():
         db.session.add(Intervention(
@@ -4127,6 +4240,7 @@ def add_intervention(student_id):
 @login_required
 def edit_intervention(intervention_id):
     intervention = Intervention.query.get_or_404(intervention_id)
+    require_site_access(intervention.student.site_id)
     form = InterventionForm(obj=intervention)
     if form.validate_on_submit():
         intervention.tier        = form.tier.data
@@ -4147,6 +4261,7 @@ def edit_intervention(intervention_id):
 @login_required
 def delete_intervention(intervention_id):
     intervention = Intervention.query.get_or_404(intervention_id)
+    require_site_access(intervention.student.site_id)
     student_id = intervention.student_id
     db.session.delete(intervention)
     db.session.commit()
@@ -4404,7 +4519,7 @@ def graduation_status():
     status_filter = request.args.get('status_filter', '').strip()
     grade_filter  = request.args.get('grade_filter', '').strip()
     today         = datetime.now().date()
-    page, per_page, offset = get_page_args(page_parameter='page', per_page_parameter='per_page')
+    page, per_page, offset = _page_args()
 
     org = db.session.get(Organization, 1)
     requirements  = _load_grad_requirements()
@@ -4574,7 +4689,13 @@ def enrollment_k6():
 
     grade_filter = request.args.get('grade', all_grades[0] if all_grades else '')
 
-    sites = Site.query.order_by(Site.site_name).all()
+    # Honor the global Site filter (already clamped to the user's allowed sites by
+    # set_session_defaults) — previously every site's sections and teachers were listed.
+    site_filter = session.get('active_site_filter', '')
+    sites_q = Site.query.order_by(Site.site_name)
+    if site_filter:
+        sites_q = sites_q.filter(Site.id == site_filter)
+    sites = sites_q.all()
 
     _sdc_keywords = ('special', 'sped', 'sdc', 'resource')
 
@@ -4663,7 +4784,13 @@ def enrollment_ms():
 
     grade_filter = request.args.get('grade', all_grades[0] if all_grades else '')
 
-    sites = Site.query.order_by(Site.site_name).all()
+    # Honor the global Site filter (already clamped to the user's allowed sites by
+    # set_session_defaults) — previously every site's sections and teachers were listed.
+    site_filter = session.get('active_site_filter', '')
+    sites_q = Site.query.order_by(Site.site_name)
+    if site_filter:
+        sites_q = sites_q.filter(Site.id == site_filter)
+    sites = sites_q.all()
 
     _sdc_keywords = ('special', 'sped', 'sdc', 'resource')
 
@@ -4748,7 +4875,13 @@ def enrollment_hs():
 
     grade_filter = request.args.get('grade', all_grades[0] if all_grades else '')
 
-    sites = Site.query.order_by(Site.site_name).all()
+    # Honor the global Site filter (already clamped to the user's allowed sites by
+    # set_session_defaults) — previously every site's sections and teachers were listed.
+    site_filter = session.get('active_site_filter', '')
+    sites_q = Site.query.order_by(Site.site_name)
+    if site_filter:
+        sites_q = sites_q.filter(Site.id == site_filter)
+    sites = sites_q.all()
 
     _sdc_keywords = ('special', 'sped', 'sdc', 'resource')
 
@@ -5039,7 +5172,7 @@ def el_progress_dashboard():
     # Academic support signals for currently-EL students — chronic absenteeism and F-grade rate,
     # the same underlying data Early Warning uses, narrowed to the EL population. Ellevation-style
     # "is the EL program working" signal, not just a headcount.
-    schoolyr = yr_filter or '2025-2026'
+    schoolyr = yr_filter or _default_schoolyr()
     el_ssids      = {s.ssid_hash for s in el_base.with_entities(Student.ssid_hash).all() if s.ssid_hash}
     el_student_ids = {s.student_id for s in el_base.with_entities(Student.student_id).all()}
 
@@ -5797,7 +5930,7 @@ def attendance_rates():
 @routes_blueprint.route('/absences', methods=['GET'])
 @login_required
 def absences():
-    page, per_page, offset = get_page_args(page_parameter='page', per_page_parameter='per_page')
+    page, per_page, offset = _page_args()
     search         = request.args.get('search', '').strip()
     grade_filter   = request.args.get('grade_filter', '').strip()
     stu_status     = request.args.get('stu_status', '').strip()
@@ -5867,7 +6000,7 @@ def absences():
     # the Student-side lookup itself still has to go through ssid_hash.
     page_ssids = {a.ssid for a in absences_q if a.ssid}
     if page_ssids:
-        ssid_to_hash = {s: hash_ssid(s, current_app.config['SECRET_KEY']) for s in page_ssids}
+        ssid_to_hash = {s: hash_ssid(s, current_app.config['BLIND_INDEX_KEY']) for s in page_ssids}
         stu_rows = (Student.query
                            .with_entities(Student.ssid_hash, Student.id, Student.first_name,
                                           Student.last_name, Student.student_id)
@@ -5959,7 +6092,7 @@ def absences():
     elif stu_status:
         all_student_totals = [r for r in all_student_totals if r['standing'] == stu_status]
 
-    stu_page, stu_per_page, _ = get_page_args(page_parameter='stu_page', per_page_parameter='stu_per_page')
+    stu_page, stu_per_page, _ = _page_args('stu_page', 'stu_per_page')
     stu_total      = len(all_student_totals)
     stu_offset     = (stu_page - 1) * stu_per_page
     student_totals = all_student_totals[stu_offset: stu_offset + stu_per_page]
@@ -6009,7 +6142,7 @@ def discipline_dashboard():
     # decrypting Student.ssid for the whole district just to build this dict, hash the (already
     # plaintext) incident sisids we actually have and look students up by ssid_hash instead —
     # bounded to students who actually have an incident, and no decryption needed either side.
-    _secret_key = current_app.config['SECRET_KEY']
+    _secret_key = current_app.config['BLIND_INDEX_KEY']
     incident_hashes = {hash_ssid(i.sisid, _secret_key) for i in all_inc if i.sisid}
     students_all = (Student.query
                      .with_entities(Student.ssid_hash, Student.gender, Student.grade)
@@ -6127,7 +6260,7 @@ def discipline_dashboard():
 @routes_blueprint.route('/incidents', methods=['GET'])
 @login_required
 def incidents():
-    page, per_page, offset = get_page_args(page_parameter='page', per_page_parameter='per_page')
+    page, per_page, offset = _page_args()
     search      = request.args.get('search', '').strip()
     site_filter = request.args.get('site_filter', '').strip()
     if not current_user.has_all_site_access:
@@ -6166,7 +6299,7 @@ def incidents():
     # hash this page's (already plaintext) sisids and look students up by ssid_hash — bounded
     # to the current page, and no decryption needed on either side. See discipline() above
     # for the same pattern.
-    _secret_key = current_app.config['SECRET_KEY']
+    _secret_key = current_app.config['BLIND_INDEX_KEY']
     page_hashes = {hash_ssid(i.sisid, _secret_key) for i in incidents_q if i.sisid}
     stu_by_hash = (Student.query.with_entities(Student.ssid_hash, Student.id)
                    .filter(Student.ssid_hash.in_(page_hashes)).all()) if page_hashes else []
@@ -6189,7 +6322,7 @@ def incidents():
 @routes_blueprint.route('/teachers', methods=['GET'])
 @login_required
 def teachers():
-    page, per_page, offset = get_page_args(page_parameter='page', per_page_parameter='per_page')
+    page, per_page, offset = _page_args()
     search      = request.args.get('search', '').strip()
     site_filter = _clamp_site_filter(request.args.get('site_filter', '').strip())
     dept_filter = request.args.get('dept_filter', '').strip()
@@ -6308,7 +6441,7 @@ def delete_teacher(teacher_id):
 @routes_blueprint.route('/courses', methods=['GET'])
 @login_required
 def courses():
-    page, per_page, offset = get_page_args(page_parameter='page', per_page_parameter='per_page')
+    page, per_page, offset = _page_args()
     search       = request.args.get('search', '').strip()
     site_filter  = _clamp_site_filter(request.args.get('site_filter', '').strip())
     grade_filter = request.args.get('grade_filter', '').strip()
@@ -6415,10 +6548,17 @@ def delete_course(course_id):
 @routes_blueprint.route('/parents', methods=['GET'])
 @login_required
 def parents():
-    page, per_page, offset = get_page_args(page_parameter='page', per_page_parameter='per_page')
+    page, per_page, offset = _page_args()
     search = request.args.get('search', '').strip()
 
     query = Parent.query
+    # Parent has no site_id of its own — in scope for a site when at least one linked
+    # student is enrolled there (same rule as parent_details). The session value is
+    # already clamped to the user's allowed sites by set_session_defaults(); blank
+    # (all sites) is only possible for has_all_site_access users.
+    site_filter = session.get('active_site_filter', '')
+    if site_filter:
+        query = query.filter(Parent.students.any(Student.site_id == site_filter))
     if search:
         # Parent.email is encrypted at rest, so it can't be searched with ilike() against
         # ciphertext — dropped from this OR, matching /users' own email-less search.
@@ -6521,7 +6661,7 @@ def delete_parent(parent_id):
 @routes_blueprint.route('/calpads')
 @login_required
 def calpads_compliance():
-    schoolyr    = session.get('active_schoolyr', '') or '2025-2026'
+    schoolyr    = session.get('active_schoolyr', '') or _default_schoolyr()
     site_filter = session.get('active_site_filter', '')
 
     VALID_ETHNICITY = {'100', '200', '300', '400', '500', '600', '700', '800', '900'}

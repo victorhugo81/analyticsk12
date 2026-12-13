@@ -6,6 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [2026.2.3] - 2026-12-12
+
+### Security
+- **Fixed privilege escalation in user management.** School and District Administrators could save any field on `/edit_user`, so a School Administrator could make themselves an Admin, or change an Admin's email or password and take over the account. Saving is now Admin-only; a District Administrator can change only a user's additional schools.
+- **Interventions are now site-scoped.** Adding, editing, or deleting an intervention checks that the user can access the student's site. Previously any signed-in user could change MTSS records for any student by editing the URL.
+- **The Parents list is now site-scoped.** It previously showed every parent's email and phone district-wide to every role.
+- **Deactivating a user now ends their sessions.** Previously an Inactive user stayed signed in until their session expired. Changing or resetting a password now also signs that user out everywhere else; users who change their own password stay signed in on that device.
+- **`users.csv` imports no longer deactivate Admin accounts** (manual upload, manual FTP sync, and scheduled FTP sync), so an export without admin accounts can't lock everyone out. The person running a manual import is also never deactivated.
+- FTPS connections now verify the server's certificate and hostname (new `FTP_CA_BUNDLE` setting for private CAs).
+- New `BLIND_INDEX_KEY` setting for the email/SSID lookup hashes (defaults to `SECRET_KEY`), so `SECRET_KEY` can be rotated without breaking logins and attendance joins.
+- New `TRUSTED_PROXY_COUNT` setting (default `1`) controls whether `X-Forwarded-For` is trusted. Set it to `0` when gunicorn is exposed directly, so clients can't bypass the login rate limit.
+- The student CSV export now neutralizes spreadsheet formulas in cell values.
+- The global filter links (School Year, Site, Snap Date, Status) only redirect back to pages on this site.
+- Status messages on the Edit User and Organization pages are rendered as plain text instead of HTML.
+- Lists are capped at 100 rows per page.
+
+### Fixed
+- Student Grades listed each grade once per school year the student had a record in.
+- Student Grades, Early Warning, EL Progress, and CALPADS fell back to a hardcoded `2025-2026` school year when none was selected. They now use the organization's current school year, or the year implied by today's date if none is configured.
+- The scheduled FTP sync failed the whole run when `users.csv` was missing from the server. It's now optional, like every other file.
+- Enrollment K-6, Middle School, and High School pages ignored the global Site filter.
+- Deleting a site or role also deleted, through database cascades, every user (and, for a site, every student, absence, teacher, and course) attached to it. Both are now refused until nothing references them.
+- The built-in roles are protected from editing and deletion by name instead of by database ID.
+
+### Upgrade notes
+- Everyone is signed out once after upgrading, because the session format changed.
+- FTPS servers using a self-signed or private-CA certificate need `FTP_CA_BUNDLE` set.
+- Review `TRUSTED_PROXY_COUNT` for your deployment. No database migration is required.
+
 ## [2026.2.2] - 2026-09-22
 
 ### Security

@@ -15,7 +15,8 @@ def _get_fernet(encryption_key: str) -> Fernet:
 
     Deliberately not SECRET_KEY — data-at-rest encryption and session/CSRF signing are
     different trust boundaries and use different keys, so a leak of one doesn't
-    compromise the other and SECRET_KEY can be rotated without breaking stored data.
+    compromise the other. (Rotating SECRET_KEY also needs BLIND_INDEX_KEY pinned —
+    see config.py — since the lookup hashes below default to SECRET_KEY.)
     """
     key = base64.urlsafe_b64encode(hashlib.sha256(encryption_key.encode()).digest())
     return Fernet(key)
@@ -34,8 +35,8 @@ def encrypt_mail_password(password: str, encryption_key: str) -> str:
 def hash_email(email: str, secret_key: str) -> str:
     """HMAC-SHA256 of the normalised email — used as the DB lookup/uniqueness token.
 
-    Keyed by SECRET_KEY (not DATA_ENCRYPTION_KEY): this is a one-way lookup index, not
-    data-at-rest encryption, so it stays with the app's general signing key.
+    `secret_key` should be app.config['BLIND_INDEX_KEY'] (defaults to SECRET_KEY — see
+    config.py): this is a one-way lookup index, not data-at-rest encryption.
     """
     return _hmac.new(
         secret_key.encode('utf-8'),
@@ -48,13 +49,27 @@ def hash_ssid(ssid: str, secret_key: str) -> str:
     """HMAC-SHA256 of the SSID — a deterministic blind index so encrypted SSIDs can still
     be joined/grouped/filtered in SQL (Student.ssid_hash == Absence.ssid_hash) without ever
     decrypting. Same rationale as hash_email: a lookup index, not data-at-rest encryption,
-    so it's keyed by SECRET_KEY. No case-folding (SSIDs are numeric), just whitespace-strip.
+    so it's keyed by BLIND_INDEX_KEY. No case-folding (SSIDs are numeric), just whitespace-strip.
     """
     return _hmac.new(
         secret_key.encode('utf-8'),
         ssid.strip().encode('utf-8'),
         hashlib.sha256
     ).hexdigest()
+
+
+def make_ftp_client(use_tls: bool, ca_bundle: Optional[str] = None):
+    """Return an ftplib client. For FTPS, verify the server certificate and hostname.
+
+    ftplib.FTP_TLS() with no context falls back to an *unverified* SSL context, so anyone
+    on the network path could impersonate the server and capture the FTP password and
+    every student CSV. `ca_bundle` (app.config['FTP_CA_BUNDLE']) supports private CAs.
+    """
+    import ftplib
+    import ssl
+    if not use_tls:
+        return ftplib.FTP()
+    return ftplib.FTP_TLS(context=ssl.create_default_context(cafile=ca_bundle))
 
 
 def decrypt_mail_password(encrypted: str, encryption_key: str) -> str:

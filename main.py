@@ -22,8 +22,10 @@ scheduler = APScheduler()
 
 @login_manager.user_loader
 def load_user(user_id):
+    # Superseded by the loader registered in application/routes.py; kept consistent
+    # with it so neither loader can accept a stale session.
     from application.models import User
-    return db.session.get(User, int(user_id))
+    return User.load_from_session_id(user_id)
 
 def create_app(config_name='default'):
     app = Flask(
@@ -61,9 +63,13 @@ def create_app(config_name='default'):
                 "In-memory storage resets on every restart, making rate limits ineffective."
             )
 
-    # Trust one layer of reverse-proxy headers (Nginx/Apache sets X-Forwarded-For)
-    # so rate limiting sees the real client IP instead of the proxy's IP.
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+    # Trust exactly TRUSTED_PROXY_COUNT layers of reverse-proxy headers so rate limiting
+    # sees the real client IP instead of the proxy's. With 0 (app exposed directly) no
+    # X-Forwarded-* header is trusted — otherwise a client could spoof X-Forwarded-For to
+    # dodge the login rate limit. See config.py.
+    _proxies = app.config.get('TRUSTED_PROXY_COUNT', 1)
+    if _proxies > 0:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=_proxies, x_proto=_proxies, x_host=_proxies)
     
     # Initialize extensions
     db.init_app(app)

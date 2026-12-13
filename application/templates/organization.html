@@ -410,11 +410,12 @@ document.getElementById('sendTestEmail').addEventListener('click', function () {
     .then(function (response) { return response.json(); })
     .then(function (data) {
         resultDiv.style.display = 'block';
-        if (data.success) {
-            resultDiv.innerHTML = '<div class="alert alert-success">' + data.message + '</div>';
-        } else {
-            resultDiv.innerHTML = '<div class="alert alert-danger">' + data.message + '</div>';
-        }
+        // data.message echoes the recipient and raw SMTP errors — build the alert
+        // with textContent so it's never parsed as HTML.
+        var alertDiv = document.createElement('div');
+        alertDiv.className = 'alert ' + (data.success ? 'alert-success' : 'alert-danger');
+        alertDiv.textContent = data.message;
+        resultDiv.replaceChildren(alertDiv);
     })
     .catch(function (err) {
         resultDiv.style.display = 'block';

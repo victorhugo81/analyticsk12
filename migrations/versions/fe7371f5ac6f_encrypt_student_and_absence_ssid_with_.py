@@ -63,7 +63,7 @@ def upgrade():
     from flask import current_app
     conn = op.get_bind()
     key = current_app.config['DATA_ENCRYPTION_KEY']
-    secret_key = current_app.config['SECRET_KEY']
+    secret_key = current_app.config['BLIND_INDEX_KEY']
     _encrypt_ssid_column(conn, 'student', key, secret_key)
     _encrypt_ssid_column(conn, 'absence', key, secret_key)
 
