@@ -183,6 +183,15 @@ def create_app(config_name='default'):
     with app.app_context():
         _register_org_ftp_schedule()
 
+    # Weekly Early Warning risk snapshot (feeds the trend column and student risk history)
+    from application.scheduled_jobs import run_weekly_risk_snapshot
+    scheduler.add_job(
+        id='weekly_risk_snapshot',
+        func=run_weekly_risk_snapshot,
+        trigger='cron', day_of_week='mon', hour=5, minute=0,
+        replace_existing=True,
+    )
+
     if not scheduler.running:
         scheduler.start()
 

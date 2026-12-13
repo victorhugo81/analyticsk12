@@ -1,0 +1,101 @@
+{% extends 'base.html' %}
+{% block content %}
+
+<div class="row">
+  <div class="col-12">
+    <div class="main-card-box card my-4">
+
+      <div class="card-header p-0 position-relative mt-n4 z-index-2">
+        <div class="bg-gradient-main shadow-dark border-radius-lg pt-4 pb-3 d-flex justify-content-between align-items-center flex-wrap">
+          <h2 class="text-white ps-3 mb-0">
+            <i class="material-symbols-rounded opacity-5">mail</i> Attendance Letters
+          </h2>
+          {% if current_user.is_admin %}
+          <a href="{{ url_for('routes.attendance_letter_settings') }}" class="btn btn-sm btn-outline-light me-3 mb-0">
+            <i class="material-symbols-rounded icon-inline">settings</i> Letter settings
+          </a>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="card-body px-4 pb-5 pt-3">
+        <p class="text-sm text-muted mb-3">
+          Truancy notifications for {{ schoolyr }}. A day counts when the student had an unexcused absence or a tardy of more than 30 minutes
+          (<code>absence_type</code> U or T in absences.csv). Letter 1 at {{ thresholds[0] }} days, letter 2 at {{ thresholds[1] }}, letter 3 at {{ thresholds[2] }}.
+          Absences with no type are <strong>unverified</strong>: they never trigger a letter until they are coded.
+        </p>
+
+        <div class="demo-kpi-grid">
+          {% for key, label, icon, color in [('due', 'Letters due', 'mail', '#dc2626'), ('sent', 'Students sent a letter', 'mark_email_read', '#16a34a'), ('unverified', 'With unverified absences', 'help', '#d97706'), ('all', 'All listed students', 'groups', '#475569')] %}
+          <a class="demo-kpi {{ 'border border-2' if view == key }}" href="{{ url_for('routes.attendance_letters', view=key) }}">
+            <div class="demo-kpi-icon" style="background:#f1f5f9;"><i class="material-symbols-rounded" style="color:{{ color }};">{{ icon }}</i></div>
+            <div>
+              <div class="demo-kpi-label">{{ label }}</div>
+              <div class="demo-kpi-value">{{ counts[key] if key != 'all' else counts.tiers|sum }}</div>
+              {% if key == 'all' %}<div class="demo-kpi-sub">tier 1: {{ counts.tiers[0] }} &middot; tier 2: {{ counts.tiers[1] }} &middot; tier 3: {{ counts.tiers[2] }}</div>{% endif %}
+            </div>
+          </a>
+          {% endfor %}
+        </div>
+
+        <form method="get" action="{{ url_for('routes.print_attendance_letters') }}" id="letters-form">
+          <div class="d-flex gap-2 align-items-center flex-wrap mb-2">
+            <label for="lang" class="text-sm mb-0">Language</label>
+            <select id="lang" name="lang" class="form-select form-select-sm" style="width:auto;">
+              {% for code, name in langs.items() %}<option value="{{ code }}">{{ name }}</option>{% endfor %}
+            </select>
+            <button type="submit" class="btn btn-sm btn-primary mb-0">
+              <i class="material-symbols-rounded icon-inline">print</i> Print selected letters
+            </button>
+            <span class="text-xs text-muted">Printing records nothing. After mailing, use "Record as sent" on the print page.</span>
+          </div>
+
+          <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th class="text-center"><input type="checkbox" id="select-all" aria-label="Select all"></th>
+                  <th class="text-xs text-uppercase text-muted fw-bold">Student</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold">Site</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold text-center">Grade</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold text-center">Unexcused days</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold text-center">Unverified days</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold text-center">Tier reached</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold">Last letter</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold text-center">Due</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for r in rows %}
+                <tr>
+                  <td class="text-center">
+                    {% if r.tier %}<input type="checkbox" class="row-check" name="student_id" value="{{ r.student.id }}" {{ 'checked' if r.due_tier }} aria-label="Select {{ r.student.first_name }} {{ r.student.last_name }}">{% endif %}
+                  </td>
+                  <td><a href="{{ url_for('routes.student_details', student_id=r.student.id) }}" class="text-dark">{{ r.student.last_name }}, {{ r.student.first_name }}</a>
+                    <div class="text-xs text-muted">{{ r.student.student_id }}</div></td>
+                  <td class="text-sm">{{ r.student.site.site_name }}</td>
+                  <td class="text-center text-sm">{{ r.student.grade }}</td>
+                  <td class="text-center fw-bold">{{ r.unexcused }}</td>
+                  <td class="text-center {{ 'text-warning fw-bold' if r.unverified }}">{{ r.unverified or '' }}</td>
+                  <td class="text-center">{% if r.tier %}<span class="badge badge-sm {{ 'bg-danger' if r.tier == 3 else ('bg-warning' if r.tier == 2 else 'bg-info') }}">Tier {{ r.tier }}</span>{% else %}<span class="text-xs text-muted">none</span>{% endif %}</td>
+                  <td class="text-sm">{% if r.last_letter %}Letter {{ r.last_letter.tier }} ({{ r.last_letter.language|upper }}), {{ r.last_letter.sent_at.strftime('%m/%d/%Y') }}{% else %}<span class="text-muted">&mdash;</span>{% endif %}</td>
+                  <td class="text-center">{% if r.due_tier %}<span class="badge badge-sm bg-danger">Letter {{ r.due_tier }}</span>{% endif %}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="9" class="text-center text-muted py-4">No students in this view for {{ schoolyr }}.</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+document.getElementById('select-all').addEventListener('change', function () {
+  document.querySelectorAll('.row-check').forEach(cb => { cb.checked = this.checked; });
+});
+</script>
+{% endblock %}

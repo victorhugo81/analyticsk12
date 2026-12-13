@@ -1,0 +1,149 @@
+{% extends 'base.html' %}
+{% block content %}
+
+{% macro pct_cell(cell) -%}
+  {%- if cell.suppressed -%}<td class="text-center text-muted">*</td>
+  {%- elif cell.pct is none -%}<td class="text-center text-muted">&mdash;</td>
+  {%- else -%}<td class="text-center">{{ cell.pct }}%</td>{%- endif -%}
+{%- endmacro %}
+{% macro dfs_cell(cell) -%}
+  {%- if cell.suppressed -%}<td class="text-center text-muted">*</td>
+  {%- elif cell.dfs is none -%}<td class="text-center text-muted">&mdash;</td>
+  {%- else -%}<td class="text-center">{{ '%+.1f'|format(cell.dfs) }}</td>{%- endif -%}
+{%- endmacro %}
+
+<div class="row">
+  <div class="col-12">
+    <div class="main-card-box card my-4">
+
+      <div class="card-header p-0 position-relative mt-n4 z-index-2">
+        <div class="bg-gradient-main shadow-dark border-radius-lg pt-4 pb-3 d-flex justify-content-between align-items-center flex-wrap">
+          <h2 class="text-white ps-3 mb-0">
+            <i class="material-symbols-rounded opacity-5">assignment</i> LCAP Metrics
+          </h2>
+          <a href="{{ url_for('routes.index') }}" class="btn btn-sm btn-outline-light no-print me-3 mb-0">
+            <i class="material-symbols-rounded icon-inline">arrow_back</i> Back to Home
+          </a>
+        </div>
+      </div>
+
+      <div class="card-body px-4 pb-5 pt-3">
+
+        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+          <p class="text-sm text-muted mb-0">
+            State-priority metrics by student group for {{ schoolyr }}, {{ site.site_name if site else 'all sites' }}. Use these figures for the LCAP's Measuring and Reporting Results tables and the annual update.
+          </p>
+          <div class="d-flex gap-1 no-print">
+            <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('routes.lcap_export_csv') }}">
+              <i class="material-symbols-rounded icon-inline">download</i> CSV
+            </a>
+            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="window.print()">
+              <i class="material-symbols-rounded icon-inline">print</i> Print
+            </button>
+          </div>
+        </div>
+
+        {% if not rows %}
+        <div class="text-center text-muted py-5">
+          <p class="mb-0">No student records for {{ schoolyr }}.</p>
+        </div>
+        {% else %}
+        {% set all = rows[0] %}
+
+        <div class="demo-kpi-grid">
+          <div class="demo-kpi">
+            <div class="demo-kpi-icon kpi-icon--info"><i class="material-symbols-rounded">groups</i></div>
+            <div>
+              <div class="demo-kpi-label">Enrollment</div>
+              <div class="demo-kpi-value">{{ all.n }}</div>
+              <div class="demo-kpi-sub">students on record for {{ schoolyr }}</div>
+            </div>
+          </div>
+          <div class="demo-kpi">
+            <div class="demo-kpi-icon" style="background:#fde8e8;"><i class="material-symbols-rounded" style="color:#dc2626;">event_busy</i></div>
+            <div>
+              <div class="demo-kpi-label">Chronic Absenteeism</div>
+              <div class="demo-kpi-value">{{ all.chronic.pct if all.chronic.pct is not none else '—' }}%</div>
+              <div class="demo-kpi-sub">absent 10%+ of enrolled days (Priority 5)</div>
+            </div>
+          </div>
+          <div class="demo-kpi">
+            <div class="demo-kpi-icon" style="background:#fef3c7;"><i class="material-symbols-rounded" style="color:#d97706;">gavel</i></div>
+            <div>
+              <div class="demo-kpi-label">Suspension Rate</div>
+              <div class="demo-kpi-value">{{ all.suspended.pct if all.suspended.pct is not none else '—' }}%</div>
+              <div class="demo-kpi-sub">suspended at least once (Priority 6)</div>
+            </div>
+          </div>
+          <div class="demo-kpi">
+            <div class="demo-kpi-icon" style="background:#dcfce7;"><i class="material-symbols-rounded" style="color:#16a34a;">military_tech</i></div>
+            <div>
+              <div class="demo-kpi-label">EL Reclassification</div>
+              <div class="demo-kpi-value">{{ summary.reclass_rate if summary.reclass_rate is not none else '—' }}{% if summary.reclass_rate is not none %}%{% endif %}</div>
+              <div class="demo-kpi-sub">RFEP {{ summary.rfep_count }} of {{ summary.el_count + summary.rfep_count }} EL + RFEP (Priority 4)</div>
+            </div>
+          </div>
+          <div class="demo-kpi">
+            <div class="demo-kpi-icon" style="background:#ede9fe;"><i class="material-symbols-rounded" style="color:#6d28d9;">trending_up</i></div>
+            <div>
+              <div class="demo-kpi-label">ELPAC Progress</div>
+              {% if summary.elpac and summary.elpac.pct is not none %}
+              <div class="demo-kpi-value">{{ summary.elpac.pct }}%</div>
+              <div class="demo-kpi-sub">up a level or held Level 4 ({{ summary.elpac.n }} students)</div>
+              {% else %}
+              <div class="demo-kpi-value">&mdash;</div>
+              <div class="demo-kpi-sub">needs ELPAC Overall for {{ prev_schoolyr }} and {{ schoolyr }}</div>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-card mb-3">
+          <div class="chart-card-title">Metrics by Student Group</div>
+          <div class="table-responsive mt-2">
+            <table class="table table-sm table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th class="text-xs text-uppercase text-muted fw-bold" rowspan="2">Student Group</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold text-center" rowspan="2">Enrolled</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold text-center" rowspan="2">Chronic Absent</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold text-center" rowspan="2">Suspended</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold text-center" colspan="2">CAASPP ELA</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold text-center" colspan="2">CAASPP Math</th>
+                  <th class="text-xs text-uppercase text-muted fw-bold text-center" rowspan="2">Seniors On Track</th>
+                </tr>
+                <tr>
+                  <th class="text-xs text-muted text-center">% Met+</th><th class="text-xs text-muted text-center">Avg DFS</th>
+                  <th class="text-xs text-muted text-center">% Met+</th><th class="text-xs text-muted text-center">Avg DFS</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for r in rows %}
+                <tr>
+                  <td class="{{ 'fw-bold' if loop.first }}">{{ r.label }}</td>
+                  <td class="text-center">{{ r.n }}</td>
+                  {{ pct_cell(r.chronic) }}
+                  {{ pct_cell(r.suspended) }}
+                  {{ pct_cell(r.ela) }}{{ dfs_cell(r.ela) }}
+                  {{ pct_cell(r.math) }}{{ dfs_cell(r.math) }}
+                  {{ pct_cell(r.grad) }}
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <p class="text-xs text-muted mt-2 mb-0">
+            * Fewer than {{ min_group_n }} students in the denominator; suppressed, as on the CA School Dashboard.
+            &mdash; No data (e.g. no CAASPP results uploaded{% if not summary.has_caaspp %}: upload <code>assessments.csv</code>{% endif %}, or no 12th graders).
+            "Seniors On Track" counts 12th graders classified Graduated or On Track by the Graduation Status rules{% if not summary.has_grad %}; it needs graduation requirements and grades.csv data{% endif %}.
+            Chronic absenteeism and suspension use the same rules as the Equity Gaps dashboard. These are local calculations from the data in this system; the state's official Dashboard figures can differ (for example, it counts students enrolled 31+ days and uses its own CAASPP participation rules).
+          </p>
+        </div>
+        {% endif %}
+
+      </div>
+    </div>
+  </div>
+</div>
+
+{% endblock %}

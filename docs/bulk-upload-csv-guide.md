@@ -17,11 +17,11 @@ AnalyticsK12 loads district data — sites, staff, students, attendance, discipl
   3. `demographics.csv`
   4. `absences.csv` and `behavioral_incidents.csv`
   5. `courses.csv` and `master_schedule.csv`
-  6. `grades.csv`, `students_schedule.csv`, and `parents.csv`
+  6. `grades.csv`, `assessments.csv`, `students_schedule.csv`, and `parents.csv`
   7. `users.csv`
 
   This order matters: sites must exist before staff/students that reference them, students must exist before their absences/grades/schedules, and courses must exist before students can be scheduled into them.
-- **Filenames are matched exactly** (case-insensitive) — `sites.csv`, `demographics.csv`, `absences.csv`, `behavioral_incidents.csv`, `staff.csv`, `courses.csv`, `master_schedule.csv`, `students_schedule.csv`, `parents.csv`, `grades.csv`, `users.csv`. A file with any other name is rejected with an error.
+- **Filenames are matched exactly** (case-insensitive) — `sites.csv`, `demographics.csv`, `absences.csv`, `behavioral_incidents.csv`, `staff.csv`, `courses.csv`, `master_schedule.csv`, `students_schedule.csv`, `parents.csv`, `grades.csv`, `assessments.csv`, `users.csv`. A file with any other name is rejected with an error.
 - **Encoding:** UTF-8 (with or without a BOM) is tried first; files that aren't valid UTF-8 fall back to Latin-1 (Windows-1252-compatible). Excel's "CSV UTF-8" and "CSV" export formats both work.
 - **Upsert, not append.** Every file updates a matching existing record if one is found, and creates a new one otherwise — see each file's "Matched by" note below for what counts as a match. Re-uploading the same file is safe.
 - **A missing value in a required column, on any row, aborts that entire file** with an error message listing the problem rows (up to a shown limit) — no partial file is committed. So does a **site/course/staff reference that can't be found** (e.g. a CDS code not in the system, or a `master_schedule.csv` `staff_id` that doesn't match any `employee_id`). This applies to every file type, including `absences.csv` and `behavioral_incidents.csv`.
@@ -38,13 +38,14 @@ AnalyticsK12 loads district data — sites, staff, students, attendance, discipl
 | `sites.csv` | `site_name`, `site_acronyms`, `site_cds`, `site_code`, `site_address`, `site_type` | `site_name` |
 | `staff.csv` | `site_id`, `employee_id`, `first_name`, `last_name` | `employee_id` |
 | `demographics.csv` | `stu_id`, `site_id`, `grade`, `schoolyr` | `stu_id` + `schoolyr` |
-| `absences.csv` | `stu_id`, `site_id`, `abs_date`, `schoolyr` | not upserted — inserts only, deduplicated |
+| `absences.csv` | `stu_id`, `site_id`, `abs_date`, `schoolyr` | `site` + student + `abs_date` + `period` (deduplicated; only `absence_type` is updated on a match) |
 | `behavioral_incidents.csv` | `stu_id`, `site_id`, `incident_id`, `incident_date`, `schoolyr` | `incident_id` (deduplicated, not upserted) |
 | `courses.csv` | `site_id`, `course_name`, `section_id` | `site_id` + `section_id` |
 | `master_schedule.csv` | `site_id`, `section_id`, `course_name` | `site_id` + `section_id` |
 | `students_schedule.csv` | `stu_id`, `section_id`, `schoolyr` | `stu_id` + `section_id`; see note below |
 | `parents.csv` | `first_name`, `last_name`, `relationship`, `stu_id` | `email` (if present), else always inserted |
 | `grades.csv` | `stu_id`, `site_id`, `section_id`, `term_code`, `course_yr` | `stu_id` + `section_id` + `term_code` + `course_yr` |
+| `assessments.csv` | `stu_id`, `test`, `subject` (plus `scale_score` or `performance_level`) | `stu_id` + `schoolyr` + `test` + `subject` + `test_window` |
 | `users.csv` | `first_name`, `last_name`, `email`, `role_id`, `site_name`, `rm_num` | `email` |
 
 **A note on `site_id` columns:** in every file except `sites.csv` itself, the `site_id` column is actually the school's **CDS code** (California-style), not a database ID. It's matched against each site's stored CDS code with all non-digit separators stripped, so `67-67399-5136971` and `67_67399_5136971` and `6767399 5136971` are all treated as the same site. The site must already exist (via `sites.csv` or the Sites admin page) before you can reference it here.
@@ -131,7 +132,7 @@ site_id,stu_id,ssid,first_name,middle_name,last_name,email,grade,gender,birth_da
 
 ## absences.csv
 
-Inserts attendance/absence records. **Not** upserted — re-uploading the same file is still safe because rows are deduplicated by `(site, student, date, period)`, but there's no "update an existing absence" behavior; a changed row in a re-upload is treated as a new, different record unless the date/period also match.
+Inserts attendance/absence records. Re-uploading the same file is safe: rows are deduplicated by `(site, student, date, period)`. The one field a re-upload *does* change on an existing absence is `absence_type` — so you can re-send an earlier file with codes filled in and they'll be applied. A changed row with a different date/period is treated as a new, different record.
 
 | Column | Required | Notes |
 |---|---|---|
@@ -141,6 +142,7 @@ Inserts attendance/absence records. **Not** upserted — re-uploading the same f
 | `schoolyr` | Yes | `YYYY-YYYY`. |
 | `period` | No | Bell/period identifier, e.g. `1st`. Part of the dedup key — two rows for the same student/date but different periods are both kept. |
 | `abs_desc` | No | Free-text absence type/reason (e.g. `Unexcused`, `Excused`, `Medical`). Used to power the Absences list filter and dashboard breakdowns. |
+| `absence_type` | No | Truancy code: `U` (unexcused), `E` (excused) or `T` (tardy over 30 minutes). The words `Unexcused`/`Excused`/`Tardy` also work. Only `U` and `T` count toward truancy letters. Blank or anything else is stored as **unverified**: it shows up on the Attendance Letters page but never counts toward a letter. |
 | `grade` | No | Student's grade at the time of the absence. |
 
 ---
@@ -245,6 +247,28 @@ Adds or updates a student's course grade record for a specific term. This is wha
 | `course_yr` | Yes | A single 4-digit **ending** calendar year, e.g. `2025` for the 2024–2025 school year (converted automatically). |
 
 Re-uploading a row with the same `stu_id` + `section_id` + `term_code` + `course_yr` updates that existing grade record rather than creating a duplicate — safe to re-upload a corrected file.
+
+---
+
+## assessments.csv
+
+State test results: CAASPP (Smarter Balanced ELA/Math), CAST (science), ELPAC, or any local benchmark. One row per student per test, subject and testing window. Results feed the Assessments and LCAP dashboards, the student detail page's Assessments tab, and the Early Warning academic score (a CAASPP "Standard Not Met" raises it).
+
+| Column | Required | Notes |
+|---|---|---|
+| `stu_id` | Yes | Local student ID, as in demographics.csv. |
+| `test` | Yes | `CAASPP`, `CAST`, `ELPAC`, or your own name for a local test (up to 30 characters). `SBAC`/`SBA` are read as `CAASPP`. |
+| `subject` | Yes | `ELA`, `Math`, `Science`, or for ELPAC `Overall`/`Oral`/`Written`. `English`, `English Language Arts` and `Mathematics` are normalized. |
+| `scale_score` | One of these two | Numeric scale score. |
+| `performance_level` | One of these two | `1`–`4`. CAASPP: 1 Not Met, 2 Nearly Met, 3 Met, 4 Exceeded. ELPAC: 1 Minimally, 2 Somewhat, 3 Moderately, 4 Well Developed. A row with neither a score nor a level is skipped. |
+| `schoolyr` | No | `YYYY-YYYY`. Defaults to the organization's current school year. |
+| `grade` | No | Grade tested. Defaults to the student's grade in demographics for that year. |
+| `site_id` | No | CDS code. Defaults to the student's site for that year. |
+| `test_window` | No | For tests given more than once a year (e.g. `Fall`, `Winter`, `Spring`). Leave blank for annual state tests. |
+| `test_date` | No | Same date formats as demographics. |
+| `dfs` | No | Distance from Standard. When blank, it's calculated for CAASPP ELA/Math from the scale score and the grade's "Standard Met" cut score (grades 3–8 and 11). |
+
+Re-uploading a row with the same `stu_id` + `schoolyr` + `test` + `subject` + `test_window` updates that existing result.
 
 ---
 

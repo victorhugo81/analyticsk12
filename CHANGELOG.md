@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [Unreleased]
+
+### Added
+- **Test scores.** New `assessments.csv` import for CAASPP (ELA/Math), CAST, ELPAC and local tests. When the file has no `dfs` column, Distance from Standard is calculated for CAASPP from each grade's "Standard Met" cut score. Results appear on a new **Assessments** dashboard (percent meeting standard, average DFS, level distribution, results by grade and by student group, and ELPAC year-over-year progress) and on a new Assessments tab on the student page. The file is also picked up by the manual and scheduled FTP syncs when present.
+- **LCAP Metrics dashboard.** Enrollment, chronic absenteeism, suspension rate, CAASPP ELA/Math results, seniors on track to graduate, EL reclassification and ELPAC progress, for every student group (EL, low income, foster, homeless, SWD, unduplicated pupils and each race/ethnicity). Groups under 11 students are suppressed. Includes a CSV export.
+- **Attendance (truancy) letters.** `absences.csv` takes an optional `absence_type` column (U unexcused, E excused, T tardy over 30 minutes). A new **Attendance Letters** page lists students who reached letter 1, 2 or 3 (3/5/8 days by default) and which letters are due. Letters print in English or Spanish, one per page. "Record as sent" logs the letter and adds an Attendance intervention at the matching tier. Admins can change the thresholds and the wording. The default wording follows Ed Code 48260.5/48261/48262 and should be reviewed by district counsel before first use. Absences without a type are shown as unverified and never trigger a letter.
+- **Early Warning trends.** Risk scores are now saved every Monday at 5:00 (or on demand from the Early Warning page). Early Warning shows each student's change over the last week and a new Rising Risk filter. The student page has a Risk Trend tab with a chart. A CAASPP "Standard Not Met" now raises the academic part of the risk score.
+- **Printable student profile.** A one-page summary for SST, IEP, 504 and parent meetings, opened from "Print profile" on the student page. Each view is recorded in the audit log.
+
+### Changed
+- **Teachers see only their own students.** A Teacher login now sees, in student lists, details, absences, incidents, interventions, parents, grades and drill-downs, only students enrolled in the teacher's own course sections. Dashboard totals still cover the whole site. The teacher's login is matched to their staff record (staff.csv) by email; a teacher whose email doesn't match sees no students and is shown a notice. Teachers can't use Attendance Letters.
+- Re-uploading `absences.csv` now updates `absence_type` on absences already imported, so codes can be added after the fact.
+
+### Upgrade notes
+- Run `flask --app main.py db upgrade` (migration `a7c3d9e1f2b4`). It adds the new tables and columns and fills in the teacher email lookup used for teacher scoping.
+- Check that each Teacher user's email matches their `staff.csv` email; otherwise that teacher sees no students.
+
+
 ## [2026.2.3] - 2026-12-12
 
 ### Security

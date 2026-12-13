@@ -13,18 +13,21 @@ AnalyticsK12 is a K-12 school district analytics platform built with Flask and M
 
 ## Features
 
-- **Multi-site analytics dashboards** — Demographics, SWD, English Learner Progress, Absenteeism, Discipline, Enrollment (K–6, Middle, High School), Graduation Status, Equity Gaps, and Early Warning dashboards with Chart.js visualizations and PDF/print export.
+- **Multi-site analytics dashboards** — Demographics, SWD, English Learner Progress, Absenteeism, Discipline, Enrollment (K–6, Middle, High School), Graduation Status, Equity Gaps, Assessments, LCAP Metrics, and Early Warning dashboards with Chart.js visualizations and PDF/print export.
 - **Graduation tracking** — Configurable subject-area credit requirements (English, Math, etc., with department/keyword-based course matching and admin-defined grade spans, e.g. Algebra I due by 9th grade vs. Social Science phased in from 10th–12th), and a Graduation Status dashboard showing every high schooler's on-track/behind/credit-deficient standing against those requirements — status reflects whichever subject is furthest behind its own pace, not just a total-credits count. Sites can be flagged as a Continuation track with lower per-subject (and total) credit targets than Standard sites.
+- **Assessments** — CAASPP, CAST, ELPAC and local test results from `assessments.csv`: percent meeting standard, Distance from Standard, level distribution, results by grade and student group, and ELPAC year-over-year progress.
+- **LCAP Metrics** — State-priority metrics (chronic absenteeism, suspension, CAASPP, seniors on track, EL reclassification and ELPAC progress) for every LCAP student group, with small-group suppression and CSV export.
+- **Attendance letters** — Tiered truancy notifications (English and Spanish) driven by coded unexcused absences, with editable thresholds and wording, and a record of letters sent that feeds MTSS interventions.
 - **Equity Gaps dashboard** — Chronic absenteeism and suspension rate gaps for key student subgroups (SWD, EL, FRM, foster, homeless) measured against the district baseline.
 - **English Learner Progress** — Language proficiency status breakdown (EL/RFEP/IFEP/EO/TBD), reclassification rate, and chronic-absence/failing-grade signals narrowed to the EL population.
-- **Early Warning System with MTSS tracking** — A weighted, continuous 0–100 risk score (not just a flag count) combining attendance, academics, and behavior, plus built-in Tier 1/2/3 intervention logging so staff can record what's been tried for an at-risk student and whether it worked.
+- **Early Warning System with MTSS tracking** — A weighted, continuous 0–100 risk score (not just a flag count) combining attendance, academics, and behavior, plus built-in Tier 1/2/3 intervention logging so staff can record what's been tried for an at-risk student and whether it worked. Weekly risk snapshots show which students are trending up.
 - **CALPADS Compliance** — 10 automated data quality checks across identity, enrollment, and program submission types with per-student drill-down.
-- **Student management** — Paginated list with multi-filter subgroup support (homeless, FRM, SWD, foster, migrant, 504, EL status, gender). Student detail pages include demographics, grades, graduation progress, absences, incidents, interventions, courses, and linked parents.
+- **Student management** — Paginated list with multi-filter subgroup support (homeless, FRM, SWD, foster, migrant, 504, EL status, gender). Student detail pages include demographics, grades, graduation progress, absences, incidents, interventions, test results, risk trend, courses, and linked parents, plus a printable one-page profile.
 - **Per-school-year student records** — The same student ID can have separate enrollment records per school year. All dashboards and lists are scoped to the active school year session filter.
-- **Bulk CSV import** — Upload `sites.csv`, `demographics.csv`, `absences.csv`, `behavioral_incidents.csv`, `grades.csv`, `staff.csv`, `courses.csv`, `master_schedule.csv`, `students_schedule.csv`, `parents.csv`, and `users.csv` individually or together. Files are processed in dependency order automatically, with a processing modal and result summary shown for large uploads.
+- **Bulk CSV import** — Upload `sites.csv`, `demographics.csv`, `absences.csv`, `behavioral_incidents.csv`, `grades.csv`, `assessments.csv`, `staff.csv`, `courses.csv`, `master_schedule.csv`, `students_schedule.csv`, `parents.csv`, and `users.csv` individually or together. Files are processed in dependency order automatically, with a processing modal and result summary shown for large uploads.
 - **FTP integration** — Configure an FTP server and schedule automatic imports with per-day-of-week scheduling, start/stop dates, and last-run status tracking.
 - **Organization settings** — Configure organization name, logo, SMTP email, FTP connection, academic calendar (current school year, first/last school day), graduation credit requirements, and dashboard card visibility.
-- **Role-based access control** — Admin, District Administrator, School Administrator, Teacher, and Staff roles with route-level enforcement. Only Admin and District Administrator can view data across every school; School Administrator can be assigned to more than one campus by an Admin/District Administrator, everyone else is scoped to their own site. Only Admins can change a user's role, email, or password.
+- **Role-based access control** — Admin, District Administrator, School Administrator, Teacher, and Staff roles with route-level enforcement. Only Admin and District Administrator can view data across every school; School Administrator can be assigned to more than one campus by an Admin/District Administrator, everyone else is scoped to their own site. Teachers see only the students in their own course sections. Only Admins can change a user's role, email, or password.
 - **Encrypted PII and credentials** — Email addresses (users, students, teachers, parents), phone numbers (parents, site principals), student statewide IDs (SSID), SMTP passwords, and FTP credentials all stored encrypted using Fernet symmetric encryption.
 - **Login security** — Rate limiting, account lockout after repeated failures, admin-initiated account unlock, forced password change on first login, minimum 12-character complexity requirement. Deactivating a user or changing their password signs them out of every existing session.
 - **Session-based global filters** — School year, site, snap date, and student status filters persist across all pages for the session.
@@ -121,7 +124,7 @@ Navigate to **Organization → Bulk Upload**. Drop one or more supported CSV fil
 |---|---|
 | `sites.csv` | Add or update school sites |
 | `demographics.csv` | Add or update student enrollment records (one record per student per school year) |
-| `absences.csv` | Insert absence/attendance records (deduplicates by site + student + date + period) |
+| `absences.csv` | Insert absence/attendance records (deduplicates by site + student + date + period). Optional `absence_type` (U/E/T) drives attendance letters and is updated on re-upload |
 | `behavioral_incidents.csv` | Insert discipline incident records (deduplicates by incident ID) |
 | `staff.csv` | Add or update teachers/staff |
 | `courses.csv` | Add or update course sections |
@@ -129,6 +132,7 @@ Navigate to **Organization → Bulk Upload**. Drop one or more supported CSV fil
 | `students_schedule.csv` | Enroll or drop students from course sections |
 | `parents.csv` | Add or update parent/guardian contacts and link to students |
 | `grades.csv` | Add or update student course grade records; feeds the Grades tab, Graduation Status dashboard, and Early Warning's academic risk signal |
+| `assessments.csv` | Add or update test results (CAASPP, CAST, ELPAC, local tests); feeds the Assessments and LCAP dashboards, the student Assessments tab, and Early Warning |
 | `users.csv` | Add or update system user accounts. Treated as the full roster: active users missing from the file are marked Inactive, except Admin accounts and the person running the import |
 
 Download column-reference templates from the upload page. All files accept UTF-8 or Windows (latin-1) encoding.
@@ -191,6 +195,12 @@ FTPS connections verify the server's TLS certificate against the system CA store
 FTPS host uses a private CA, set `FTP_CA_BUNDLE=/path/to/ca.pem`.
 
 > Use Redis for the rate limiter in production — the default in-memory storage resets on every restart and does not scale across workers.
+
+### Upgrading to the next release (district features)
+
+- Run `flask --app main.py db upgrade` (adds test scores, risk snapshots, attendance letters, and the teacher email lookup).
+- Teacher logins are matched to staff records by email. A teacher whose login email differs from their `staff.csv` email sees no students until the two match.
+- Have district counsel review the attendance letter wording (Attendance Letters → Letter settings, in the sidebar under Academic) before the first mailing.
 
 ### Upgrading to 2026.2.3
 

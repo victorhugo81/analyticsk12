@@ -41,6 +41,12 @@
     </div>
     {% endfor %}
 
+    {% if teacher_unlinked %}
+    <div class="warning-message-box alert fade show mb-2" role="alert">
+        <span>Your login isn't linked to a teacher record, so no students are shown. Ask an administrator to make sure your email in <code>staff.csv</code> matches your login email.</span>
+    </div>
+    {% endif %}
+
     {% with messages = get_flashed_messages(with_categories=true) %}
     {% if messages %}
         {% for category, message in messages %}

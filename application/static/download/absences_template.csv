@@ -1,1 +1,1 @@
-stu_id,site_id,period,abs_desc,abs_date,grade,schoolyr
+stu_id,site_id,period,abs_desc,absence_type,abs_date,grade,schoolyr

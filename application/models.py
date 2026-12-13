@@ -56,6 +56,14 @@ class Organization(db.Model):
     show_graduation       = db.Column(db.Boolean, default=True, nullable=False, server_default='1')
     show_el_progress      = db.Column(db.Boolean, default=True, nullable=False, server_default='1')
     show_equity_gaps      = db.Column(db.Boolean, default=True, nullable=False, server_default='1')
+    show_assessments      = db.Column(db.Boolean, default=True, nullable=False, server_default='1')
+    show_lcap             = db.Column(db.Boolean, default=True, nullable=False, server_default='1')
+    # Attendance letters — unexcused absences/tardies (Absence.absence_type 'U'/'T') a student
+    # must reach for each letter tier. Defaults follow common CA practice (Ed Code 48260:
+    # truant after 3; later tiers are district policy, e.g. SART at 5, SARB referral at 8).
+    truancy_tier1_threshold = db.Column(db.Integer, default=3, nullable=False, server_default='3')
+    truancy_tier2_threshold = db.Column(db.Integer, default=5, nullable=False, server_default='5')
+    truancy_tier3_threshold = db.Column(db.Integer, default=8, nullable=False, server_default='8')
     # Credits required to graduate — used by the Graduation Status dashboard
     grad_credits_required = db.Column(db.Integer, default=220, nullable=True, server_default='220')
     # Manual fallback total for 'continuation' track sites (Site.grad_track). NULL falls back
@@ -213,6 +221,22 @@ class User(db.Model, UserMixin):
     @property
     def is_tech_role(self):
         return self.role and self.role.role_name.lower() in ["district administrator", "school administrator"]
+
+    @property
+    def is_teacher(self):
+        """Teacher-role logins see only students enrolled in their own course sections on
+        student-level pages (see routes._teacher_student_ids). Dashboards' aggregate
+        charts/totals stay site-wide."""
+        return bool(self.role and self.role.role_name.lower() == "teacher")
+
+    @property
+    def teacher_record(self):
+        """The Teacher row (from staff.csv) for this login, matched by email blind index.
+        None if no staff record shares this user's email — a Teacher-role user without one
+        sees no students (fails closed) until staff.csv lists them under the same email."""
+        if not self.email_hash:
+            return None
+        return Teacher.query.filter_by(email_hash=self.email_hash).first()
 
     @property
     def has_all_site_access(self):
@@ -479,6 +503,10 @@ class Absence(db.Model):
     abs_desc    = db.Column(db.String(200), nullable=True)
     bell_period = db.Column(db.String(20),  nullable=True)
     school_yr   = db.Column(db.String(9),   nullable=True)
+    # Optional attendance code from absences.csv's `absence_type` column: 'U' unexcused,
+    # 'E' excused, 'T' tardy over 30 minutes. NULL = not provided ("unverified"). Only U/T
+    # count toward truancy letter tiers, so a missing code never triggers a letter.
+    absence_type = db.Column(db.String(1), nullable=True)
     site        = db.relationship('Site', backref=db.backref('absences', lazy=True))
 
     @property
@@ -546,6 +574,10 @@ class Teacher(db.Model):
     employee_id = db.Column(db.String(20), unique=True, nullable=False)
     # Encrypted at rest — same scheme as Student.email/Parent.email.
     email_enc   = db.Column(db.Text, nullable=True)
+    # Blind index of the email (utils.hash_email, BLIND_INDEX_KEY) — the same function and key
+    # as User.email_hash, so a Teacher-role login is linked to its Teacher record by
+    # User.email_hash == Teacher.email_hash without decrypting either side. See User.teacher_record.
+    email_hash  = db.Column(db.String(64), nullable=True, index=True)
     department  = db.Column(db.String(100), nullable=True)
     status      = db.Column(db.String(20), nullable=False, default='Active')
     site_id     = db.Column(db.Integer, db.ForeignKey('site.id', ondelete='CASCADE'), nullable=False)
@@ -562,8 +594,9 @@ class Teacher(db.Model):
     @email.setter
     def email(self, value):
         from flask import current_app
-        from application.utils import encrypt_mail_password
+        from application.utils import encrypt_mail_password, hash_email
         self.email_enc = encrypt_mail_password(value, current_app.config['DATA_ENCRYPTION_KEY']) if value else None
+        self.email_hash = hash_email(value, current_app.config['BLIND_INDEX_KEY']) if value else None
 
 
 class Course(db.Model):
@@ -676,3 +709,88 @@ class AuditLog(db.Model):
     created_at  = db.Column(db.DateTime, default=_utcnow, nullable=False)
 
     user = db.relationship('User', foreign_keys=[user_id])
+
+
+class Assessment(db.Model):
+    """One student's result on one state or local test (from assessments.csv).
+
+    Linked to the student by the district-local `student_id` string + `schoolyr`, like
+    Grade.grades_stuid (not an FK — imported data). `test_name` is normalized upper-case
+    ('CAASPP', 'CAST', 'ELPAC', or any local test like 'IREADY'); `subject` is e.g.
+    'ELA'/'Math'/'Science' or 'Overall'/'Oral'/'Written' for ELPAC. `performance_level` is
+    the test's 1-4 band (CAASPP 3-4 = standard met/exceeded; ELPAC 4 = well developed).
+    `dfs` (distance from standard) is filled for CAASPP ELA/Math from the Smarter Balanced
+    Level 3 cut score when the file doesn't supply it — see routes._CAASPP_LEVEL3_CUTS.
+    """
+    __table_args__ = (
+        db.UniqueConstraint('student_id', 'schoolyr', 'test_name', 'subject', 'test_window',
+                            name='uq_assessment_result'),
+        db.Index('ix_assessment_year_test', 'schoolyr', 'test_name', 'subject'),
+    )
+    id                = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    student_id        = db.Column(db.String(20), nullable=False, index=True)
+    schoolyr          = db.Column(db.String(9),  nullable=False)
+    site_id           = db.Column(db.Integer, db.ForeignKey('site.id', ondelete='SET NULL'), nullable=True)
+    grade             = db.Column(db.String(5),  nullable=True)
+    test_name         = db.Column(db.String(30), nullable=False)
+    subject           = db.Column(db.String(50), nullable=False)
+    # '' (not NULL) when the test has one window a year — NULL would break the unique key
+    # in MySQL (NULL != NULL), same reason as StudentSubjectCredits' 'Unclassified' sentinel.
+    test_window       = db.Column(db.String(20), nullable=False, default='', server_default='')
+    test_date         = db.Column(db.Date,  nullable=True)
+    scale_score       = db.Column(db.Float, nullable=True)
+    performance_level = db.Column(db.Integer, nullable=True)
+    dfs               = db.Column(db.Float, nullable=True)
+    site              = db.relationship('Site')
+
+
+class RiskSnapshot(db.Model):
+    """Weekly copy of each active student's Early Warning risk score, so the dashboard can
+    show whether a student is getting better or worse over time (and whether interventions
+    are working). Written by routes._take_risk_snapshot() — from the weekly scheduled job
+    and the Early Warning page's "Take snapshot now" button. One row per student per day."""
+    __table_args__ = (
+        db.UniqueConstraint('student_id', 'schoolyr', 'snapshot_date', name='uq_risk_snapshot'),
+        db.Index('ix_risk_snapshot_year_date', 'schoolyr', 'snapshot_date'),
+    )
+    id               = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    student_id       = db.Column(db.String(20), nullable=False, index=True)
+    schoolyr         = db.Column(db.String(9),  nullable=False)
+    site_id          = db.Column(db.Integer, db.ForeignKey('site.id', ondelete='CASCADE'), nullable=True)
+    snapshot_date    = db.Column(db.Date, nullable=False)
+    risk_score       = db.Column(db.Float, nullable=False)
+    attendance_score = db.Column(db.Float, nullable=False, default=0)
+    academic_score   = db.Column(db.Float, nullable=False, default=0)
+    behavior_score   = db.Column(db.Float, nullable=False, default=0)
+    absences         = db.Column(db.Integer, nullable=False, default=0)
+    incidents        = db.Column(db.Integer, nullable=False, default=0)
+    f_count          = db.Column(db.Integer, nullable=False, default=0)
+
+
+class LetterTemplate(db.Model):
+    """Admin-edited wording for an attendance letter tier in one language. When no row exists
+    for a (tier, language), routes._DEFAULT_LETTERS supplies the built-in text."""
+    __table_args__ = (db.UniqueConstraint('tier', 'language', name='uq_letter_template'),)
+    id         = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    tier       = db.Column(db.Integer, nullable=False)          # 1, 2, 3
+    language   = db.Column(db.String(2), nullable=False)        # 'en', 'es'
+    title      = db.Column(db.String(200), nullable=False)
+    body       = db.Column(db.Text, nullable=False)
+    updated_at = db.Column(db.DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
+class AttendanceLetter(db.Model):
+    """Record that an attendance (truancy) letter was sent to a student's family. Recording
+    one also logs an Attendance intervention (intervention_id), so the letter shows up in
+    the student's MTSS history alongside everything else that's been tried."""
+    id              = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    student_id      = db.Column(db.Integer, db.ForeignKey('student.id', ondelete='CASCADE'), nullable=False, index=True)
+    student         = db.relationship('Student', backref=db.backref('attendance_letters', lazy=True))
+    schoolyr        = db.Column(db.String(9), nullable=False)
+    tier            = db.Column(db.Integer, nullable=False)
+    language        = db.Column(db.String(2), nullable=False)
+    unexcused_count = db.Column(db.Integer, nullable=False)
+    sent_at         = db.Column(db.DateTime, default=_utcnow, nullable=False)
+    sent_by_id      = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='SET NULL'), nullable=True)
+    sent_by         = db.relationship('User', foreign_keys=[sent_by_id])
+    intervention_id = db.Column(db.Integer, db.ForeignKey('intervention.id', ondelete='SET NULL'), nullable=True)

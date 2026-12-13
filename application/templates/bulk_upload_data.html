@@ -65,7 +65,7 @@
                 <!-- ============================= -->
                 <div class="tab-pane fade show active" id="upload-pane" role="tabpanel" aria-labelledby="upload-tab">
 
-                    <p class="text-sm text-muted mb-3">Select or drag any combination of files at once. They're processed in order: sites.csv, staff.csv, demographics.csv, absences.csv/behavioral_incidents.csv, courses.csv/master_schedule.csv, then students_schedule.csv/parents.csv/grades.csv, then users.csv.
+                    <p class="text-sm text-muted mb-3">Select or drag any combination of files at once. They're processed in order: sites.csv, staff.csv, demographics.csv, absences.csv/behavioral_incidents.csv, courses.csv/master_schedule.csv, then students_schedule.csv/parents.csv/grades.csv/assessments.csv, then users.csv.
                         {% if org and org.current_school_year %}Rows that omit <code>schoolyr</code> default to <strong>{{ org.current_school_year }}</strong>.{% endif %}
                     </p>
 
@@ -75,7 +75,7 @@
                         <div id="dropZone" class="drop-file-upload">
                             <i class="material-symbols-rounded" style="font-size: 3rem; color: #344767;">upload_file</i>
                             <p class="fw-bold mt-2 mb-1" style="font-size: 1.05rem;">Click or drag and drop your CSV files here</p>
-                            <p class="text-muted text-sm mb-0">Accepts <strong>sites.csv</strong>, <strong>users.csv</strong>, <strong>demographics.csv</strong>, <strong>absences.csv</strong>, <strong>behavioral_incidents.csv</strong>, <strong>staff.csv</strong>, <strong>courses.csv</strong>, <strong>master_schedule.csv</strong>, <strong>students_schedule.csv</strong>, <strong>parents.csv</strong>, and <strong>grades.csv</strong> &mdash; maximum 100 MB each</p>
+                            <p class="text-muted text-sm mb-0">Accepts <strong>sites.csv</strong>, <strong>users.csv</strong>, <strong>demographics.csv</strong>, <strong>absences.csv</strong>, <strong>behavioral_incidents.csv</strong>, <strong>staff.csv</strong>, <strong>courses.csv</strong>, <strong>master_schedule.csv</strong>, <strong>students_schedule.csv</strong>, <strong>parents.csv</strong>, <strong>grades.csv</strong>, and <strong>assessments.csv</strong> &mdash; maximum 100 MB each</p>
                             <input type="file" id="csvFile" name="csvFile" accept=".csv" multiple class="d-none">
                             <div id="fileName" class="text-sm mt-3"></div>
                         </div>
@@ -96,7 +96,7 @@
                         Enter your FTP server details below. Click <strong>Save Settings</strong> to store them for future use, or <strong>Sync All Now</strong> to run an import immediately.
                         {% if org and org.ftp_host_enc %}<span class="badge bg-gradient-success ms-1">Credentials saved</span>{% endif %}
                     </p>
-                    <p class="text-xs text-muted mb-3">This single sync pulls <code>sites.csv</code>, <code>users.csv</code>, <code>demographics.csv</code>, <code>staff.csv</code>, <code>courses.csv</code>, <code>master_schedule.csv</code>, <code>students_schedule.csv</code>, and <code>parents.csv</code> together from the directory below (any of them not found on the server are skipped).</p>
+                    <p class="text-xs text-muted mb-3">This single sync pulls <code>sites.csv</code>, <code>users.csv</code>, <code>demographics.csv</code>, <code>staff.csv</code>, <code>courses.csv</code>, <code>master_schedule.csv</code>, <code>students_schedule.csv</code>, <code>parents.csv</code>, and <code>assessments.csv</code> together from the directory below (any of them not found on the server are skipped).</p>
 
                     <form id="ftpForm" method="POST" action="{{ url_for('routes.ftp_bulk_upload_users') }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -139,7 +139,7 @@
                                 <input type="text" class="form-control" id="ftp_path" name="ftp_path"
                                        value="{{ org.ftp_path or '' if org else '' }}"
                                        placeholder="/uploads/" autocomplete="off">
-                                <div class="form-text text-xs text-muted">Directory on the FTP server containing <code>sites.csv</code>, <code>users.csv</code>, <code>demographics.csv</code>, <code>staff.csv</code>, <code>courses.csv</code>, <code>master_schedule.csv</code>, <code>students_schedule.csv</code>, and <code>parents.csv</code>, e.g. <code>/data/</code></div>
+                                <div class="form-text text-xs text-muted">Directory on the FTP server containing <code>sites.csv</code>, <code>users.csv</code>, <code>demographics.csv</code>, <code>staff.csv</code>, <code>courses.csv</code>, <code>master_schedule.csv</code>, <code>students_schedule.csv</code>, <code>parents.csv</code>, and <code>assessments.csv</code>, e.g. <code>/data/</code></div>
                             </div>
                             <div class="col-12">
                                 <div class="form-check">
@@ -548,6 +548,7 @@
                                 <tr><td class="ps-3 font-weight-bold">schoolyr</td><td><span class="badge badge-sm bg-gradient-danger">Required</span></td><td>School year in YYYY-YYYY format</td><td class="text-muted">2024-2025</td></tr>
                                 <tr><td class="ps-3 font-weight-bold">period</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>Bell period</td><td class="text-muted">3</td></tr>
                                 <tr><td class="ps-3 font-weight-bold">abs_desc</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>Absence description</td><td class="text-muted">Excused Absence</td></tr>
+                                <tr><td class="ps-3 font-weight-bold">absence_type</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>Truancy code: U = unexcused, E = excused, T = tardy over 30 min. Only U/T count toward attendance letters; blank = unverified. Re-uploading an absence with a code updates it.</td><td class="text-muted">U</td></tr>
                                 <tr><td class="ps-3 font-weight-bold">grade</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>Student grade level at time of absence</td><td class="text-muted">12</td></tr>
 
                             </tbody>
@@ -756,6 +757,51 @@
                                 <tr><td class="ps-3 font-weight-bold">mark</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>Letter grade earned</td><td class="text-muted">B-</td></tr>
                                 <tr><td class="ps-3 font-weight-bold">credit_attempted</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>Credits attempted</td><td class="text-muted">5</td></tr>
                                 <tr><td class="ps-3 font-weight-bold">creadit_completed</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>Credits completed (counts toward graduation)</td><td class="text-muted">5</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Assessments CSV -->
+                    <div class="row">
+                        <div class="col">
+                            <h3 class="mt-4 mb-3">
+                                <i class="material-symbols-rounded position-relative me-1" style="font-size:1.2rem; vertical-align:middle;">table_chart</i>
+                                assessments.csv
+                            </h3>
+                        </div>
+                        <div class="col justify-content-end d-flex">
+                            <a href="{{ url_for('static', filename='download/assessments_template.csv') }}"
+                            class="btn btn-outline-dark mt-3" download>
+                                <i class="material-symbols-rounded position-relative me-1"
+                                style="font-size:1rem; vertical-align:middle;">download</i>
+                                Assessments Template
+                            </a>
+                        </div>
+                    </div>
+                    <p class="text-sm text-muted mb-3">State test results (CAASPP, CAST, ELPAC) or local benchmarks, used by the Assessments and LCAP dashboards, the student Assessments tab and Early Warning. Upserts by student + school year + test + subject + test window.</p>
+
+                    <div class="table-responsive mb-4">
+                        <table class="table table-bordered table-sm text-sm align-middle mb-0">
+                            <thead class="bg-light">
+                                <tr>
+                                    <th class="text-uppercase text-xxs font-weight-bolder ps-3">Column</th>
+                                    <th class="text-uppercase text-xxs font-weight-bolder">Required</th>
+                                    <th class="text-uppercase text-xxs font-weight-bolder">Description</th>
+                                    <th class="text-uppercase text-xxs font-weight-bolder">Example</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr><td class="ps-3 font-weight-bold">stu_id</td><td><span class="badge badge-sm bg-gradient-danger">Required</span></td><td>Local student ID — matched against demographics.csv stu_id</td><td class="text-muted">67017094</td></tr>
+                                <tr><td class="ps-3 font-weight-bold">test</td><td><span class="badge badge-sm bg-gradient-danger">Required</span></td><td>CAASPP, CAST, ELPAC, or a local test name (SBAC is read as CAASPP)</td><td class="text-muted">CAASPP</td></tr>
+                                <tr><td class="ps-3 font-weight-bold">subject</td><td><span class="badge badge-sm bg-gradient-danger">Required</span></td><td>ELA, Math, Science; for ELPAC Overall, Oral or Written</td><td class="text-muted">Math</td></tr>
+                                <tr><td class="ps-3 font-weight-bold">scale_score</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>Scale score — a row needs this or performance_level</td><td class="text-muted">2541</td></tr>
+                                <tr><td class="ps-3 font-weight-bold">performance_level</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>1–4 (CAASPP: 1 Not Met … 4 Exceeded; ELPAC: 1 Minimally … 4 Well Developed)</td><td class="text-muted">3</td></tr>
+                                <tr><td class="ps-3 font-weight-bold">schoolyr</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>School year; defaults to the current school year</td><td class="text-muted">2024-2025</td></tr>
+                                <tr><td class="ps-3 font-weight-bold">grade</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>Grade tested; defaults to the student's grade that year</td><td class="text-muted">7</td></tr>
+                                <tr><td class="ps-3 font-weight-bold">site_id</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>Site CDS code; defaults to the student's site that year</td><td class="text-muted">67_67399_5136980</td></tr>
+                                <tr><td class="ps-3 font-weight-bold">test_window</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>For tests given more than once a year; blank for annual state tests</td><td class="text-muted">Spring</td></tr>
+                                <tr><td class="ps-3 font-weight-bold">test_date</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>Date tested</td><td class="text-muted">5/12/2025</td></tr>
+                                <tr><td class="ps-3 font-weight-bold">dfs</td><td><span class="badge badge-sm bg-gradient-secondary">Optional</span></td><td>Distance from Standard; calculated for CAASPP ELA/Math when blank</td><td class="text-muted">-11</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -1027,7 +1073,7 @@ const ICONS = {
     'absences.csv': 'event_busy', 'behavioral_incidents.csv': 'gavel',
     'demographics.csv': 'people', 'staff.csv': 'badge', 'courses.csv': 'menu_book',
     'master_schedule.csv': 'calendar_month', 'students_schedule.csv': 'event_note',
-    'parents.csv': 'family_restroom', 'grades.csv': 'grade'
+    'parents.csv': 'family_restroom', 'grades.csv': 'grade', 'assessments.csv': 'quiz'
 };
 
 function setupDropzone({ dropZoneId, fileInputId, fileNameId, uploadBtnId, allowed }) {
@@ -1092,7 +1138,7 @@ function setupDropzone({ dropZoneId, fileInputId, fileNameId, uploadBtnId, allow
 
 setupDropzone({
     dropZoneId: 'dropZone', fileInputId: 'csvFile', fileNameId: 'fileName', uploadBtnId: 'uploadBtn',
-    allowed: new Set(['sites.csv', 'site.csv', 'users.csv', 'demographics.csv', 'absences.csv', 'behavioral_incidents.csv', 'staff.csv', 'courses.csv', 'master_schedule.csv', 'students_schedule.csv', 'parents.csv', 'grades.csv'])
+    allowed: new Set(['sites.csv', 'site.csv', 'users.csv', 'demographics.csv', 'absences.csv', 'behavioral_incidents.csv', 'staff.csv', 'courses.csv', 'master_schedule.csv', 'students_schedule.csv', 'parents.csv', 'grades.csv', 'assessments.csv'])
 });
 
 // FTP password toggle

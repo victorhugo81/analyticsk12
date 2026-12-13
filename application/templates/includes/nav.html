@@ -111,6 +111,18 @@
             <span class="nav-link-text ms-1">Equity Gaps</span>
           </a>
         </li>
+        <li class="nav-item">
+          <a class="{% if request.endpoint in ['routes.assessments_dashboard'] %}nav-link active{% else %}nav-link{% endif %}" href="{{ url_for('routes.assessments_dashboard') }}">
+            <i class="material-symbols-rounded opacity-5">quiz</i>
+            <span class="nav-link-text ms-1">Assessments</span>
+          </a>
+        </li>
+        <li class="nav-item">
+          <a class="{% if request.endpoint in ['routes.lcap_dashboard'] %}nav-link active{% else %}nav-link{% endif %}" href="{{ url_for('routes.lcap_dashboard') }}">
+            <i class="material-symbols-rounded opacity-5">assignment</i>
+            <span class="nav-link-text ms-1">LCAP Metrics</span>
+          </a>
+        </li>
         <!-- End Dashboards -->
 
         <!-- Academic Items -->
@@ -123,6 +135,14 @@
             <span class="nav-link-text ms-1">Absences</span>
           </a>
         </li>
+        {% if not current_user.is_teacher %}
+        <li class="nav-item">
+          <a class="{% if request.endpoint in ['routes.attendance_letters'] %}nav-link active{% else %}nav-link{% endif %}" href="{{ url_for('routes.attendance_letters') }}">
+            <i class="material-symbols-rounded opacity-5">mail</i>
+            <span class="nav-link-text ms-1">Attendance Letters</span>
+          </a>
+        </li>
+        {% endif %}
         <li class="nav-item">
           <a class="{% if request.endpoint in ['routes.courses', 'routes.add_course', 'routes.course_details', 'routes.edit_course'] %}nav-link active{% else %}nav-link{% endif %}" href="{{ url_for('routes.courses') }}">
             <i class="material-symbols-rounded opacity-5">menu_book</i>

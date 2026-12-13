@@ -2348,11 +2348,11 @@ select.form-select-box.form-select:focus {
 /* ── Card grid ── */
 .dashboard-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 1.1rem;
   margin-bottom: 1.1rem;
 }
-@media (max-width: 1199px) {
+@media (max-width: 991px) {
   .dashboard-grid { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 575px) {
@@ -2457,6 +2457,11 @@ select.form-select-box.form-select:focus {
 }
 
 /* ── Coming Soon / disabled card ── */
+/* Hidden-by-settings cards sort after the active ones in their section. Visual order only;
+   disabled cards are plain <div>s, so keyboard tab order (active links) is unaffected. */
+.dashboard-grid > .dash-card--disabled {
+  order: 1;
+}
 .dash-card.dash-card--disabled {
   pointer-events: none;
   opacity: 0.55;
@@ -2494,6 +2499,23 @@ select.form-select-box.form-select:focus {
 .dash-card--warning  { --card-accent: var(--status-warning);  --card-icon-bg: var(--status-warning-bg);  --card-icon-color: var(--status-warning); }
 .dash-card--critical { --card-accent: var(--status-critical); --card-icon-bg: var(--status-critical-bg); --card-icon-color: var(--status-critical); }
 .dash-card--good     { --card-accent: var(--status-good);     --card-icon-bg: var(--status-good-bg);     --card-icon-color: var(--status-good); }
+
+/* Home page: one color per dashboard card (stripe, icon tint, link). Each text color is
+   a 700-weight shade, at least 4.5:1 on white for the "View dashboard" link. */
+.dash-card--demographics     { --card-accent: #1d4ed8; --card-icon-bg: #dbeafe; --card-icon-color: #1d4ed8; }
+.dash-card--absenteeism      { --card-accent: #b45309; --card-icon-bg: #fef3c7; --card-icon-color: #b45309; }
+.dash-card--discipline       { --card-accent: #b91c1c; --card-icon-bg: #fee2e2; --card-icon-color: #b91c1c; }
+.dash-card--swd              { --card-accent: #6d28d9; --card-icon-bg: #ede9fe; --card-icon-color: #6d28d9; }
+.dash-card--el-progress      { --card-accent: #0f766e; --card-icon-bg: #ccfbf1; --card-icon-color: #0f766e; }
+.dash-card--registration     { --card-accent: #4338ca; --card-icon-bg: #e0e7ff; --card-icon-color: #4338ca; }
+.dash-card--enrollment       { --card-accent: #0369a1; --card-icon-bg: #e0f2fe; --card-icon-color: #0369a1; }
+.dash-card--attendance-rates { --card-accent: #c2410c; --card-icon-bg: #ffedd5; --card-icon-color: #c2410c; }
+.dash-card--early-warning    { --card-accent: #be123c; --card-icon-bg: #ffe4e6; --card-icon-color: #be123c; }
+.dash-card--calpads          { --card-accent: #334155; --card-icon-bg: #e2e8f0; --card-icon-color: #334155; }
+.dash-card--graduation       { --card-accent: #15803d; --card-icon-bg: #dcfce7; --card-icon-color: #15803d; }
+.dash-card--equity-gaps      { --card-accent: #a21caf; --card-icon-bg: #fae8ff; --card-icon-color: #a21caf; }
+.dash-card--assessments      { --card-accent: #0e7490; --card-icon-bg: #cffafe; --card-icon-color: #0e7490; }
+.dash-card--lcap             { --card-accent: #4d7c0f; --card-icon-bg: #ecfccb; --card-icon-color: #4d7c0f; }
 
 /* Inline sub-links on the Enrollment card (K-6 / MS / HS) — same destinations
    that used to be three separate near-duplicate cards. */

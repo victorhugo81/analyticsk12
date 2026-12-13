@@ -5,11 +5,15 @@
   <div class="col-12">
     <div class="main-card-box card my-4">
       <div class="card-header p-0 position-relative mt-n4 z-index-2">
-        <div class="bg-gradient-main shadow-dark border-radius-lg pt-4 pb-3">
-          <h2 class="text-white text-capitalize ps-3">
+        <div class="bg-gradient-main shadow-dark border-radius-lg pt-4 pb-3 d-flex justify-content-between align-items-center flex-wrap">
+          <h2 class="text-white text-capitalize ps-3 mb-0">
             <i class="material-symbols-rounded opacity-5">school</i>
             {{ student.last_name }}, {{ student.first_name }} {{ student.middle_name or '' }}
           </h2>
+          <a href="{{ url_for('routes.student_profile', student_id=student.id) }}" target="_blank" rel="noopener"
+             class="btn btn-sm btn-outline-light me-3 mb-0">
+            <i class="material-symbols-rounded icon-inline">print</i> Print profile
+          </a>
         </div>
       </div>
       <div class="card-body px-4 pb-4">
@@ -110,6 +114,19 @@
               <span class="badge bg-secondary ms-1 badge-sm">{{ student_grade_records | length }}</span>
               {% endif %}
             </button>
+          </li>
+          <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-assessments" data-bs-toggle="tab" data-bs-target="#pane-assessments"
+                    type="button" role="tab">
+              Assessments
+              {% if student_assessments %}
+              <span class="badge bg-secondary ms-1 badge-sm">{{ student_assessments | length }}</span>
+              {% endif %}
+            </button>
+          </li>
+          <li class="nav-item" role="presentation">
+            <button class="nav-link" id="tab-risk" data-bs-toggle="tab" data-bs-target="#pane-risk"
+                    type="button" role="tab">Risk Trend</button>
           </li>
           {% if show_graduation_tab %}
           <li class="nav-item" role="presentation">
@@ -229,12 +246,14 @@
           <!-- Tab: Absences -->
           <div class="tab-pane fade" id="pane-absences" role="tabpanel">
             {% if student_absences %}
+            <p class="text-xs text-muted mb-2">{{ student.schoolyr }}: {{ unexcused_count }} day(s) with an unexcused absence or 30+ minute tardy (counts toward truancy).</p>
             <div class="table-responsive">
               <table class="table align-items-center mb-0 table-striped">
                 <thead>
                   <tr>
                     <th class="text-uppercase text-xxs font-weight-bolder">Date</th>
                     <th class="text-uppercase text-xxs font-weight-bolder text-center">Day</th>
+                    <th class="text-uppercase text-xxs font-weight-bolder text-center">Type</th>
                     <th class="text-uppercase text-xxs font-weight-bolder text-center">Grade</th>
                     <th class="text-uppercase text-xxs font-weight-bolder text-center">School Year</th>
                     <th class="text-uppercase text-xxs font-weight-bolder text-center">Site</th>
@@ -245,6 +264,7 @@
                   <tr class="table-highlight-row">
                     <td><p class="text-xs font-weight-bold mb-0">{{ absence.abs_date.strftime('%m/%d/%Y') if absence.abs_date else '—' }}</p></td>
                     <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ absence.abs_date.strftime('%A') if absence.abs_date else '—' }}</p></td>
+                    <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ {'U': 'Unexcused', 'E': 'Excused', 'T': 'Tardy 30+ min'}.get(absence.absence_type, 'Unverified') }}</p></td>
                     <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ absence.grade or '—' }}</p></td>
                     <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ absence.school_yr or '—' }}</p></td>
                     <td class="text-center"><span class="text-secondary text-xs font-weight-bold">{{ absence.site.site_name }}</span></td>
@@ -255,6 +275,114 @@
             </div>
             {% else %}
             <p class="text-sm text-muted py-3">No absence records found.</p>
+            {% endif %}
+          </div>
+
+          <!-- Tab: Assessments -->
+          <div class="tab-pane fade" id="pane-assessments" role="tabpanel">
+            {% if student_assessments %}
+            <div class="table-responsive">
+              <table class="table align-items-center mb-0 table-striped">
+                <thead>
+                  <tr>
+                    <th class="text-uppercase text-xxs font-weight-bolder">School Year</th>
+                    <th class="text-uppercase text-xxs font-weight-bolder">Test</th>
+                    <th class="text-uppercase text-xxs font-weight-bolder">Subject</th>
+                    <th class="text-uppercase text-xxs font-weight-bolder text-center">Window</th>
+                    <th class="text-uppercase text-xxs font-weight-bolder text-center">Grade</th>
+                    <th class="text-uppercase text-xxs font-weight-bolder text-center">Scale Score</th>
+                    <th class="text-uppercase text-xxs font-weight-bolder">Level</th>
+                    <th class="text-uppercase text-xxs font-weight-bolder text-center">DFS</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for a in student_assessments %}
+                  <tr class="table-highlight-row">
+                    <td><p class="text-xs font-weight-bold mb-0">{{ a.schoolyr }}</p></td>
+                    <td><p class="text-xs font-weight-bold mb-0">{{ a.test_name }}</p></td>
+                    <td><p class="text-xs font-weight-bold mb-0">{{ a.subject }}</p></td>
+                    <td class="text-center"><p class="text-xs mb-0">{{ a.test_window or '—' }}</p></td>
+                    <td class="text-center"><p class="text-xs mb-0">{{ a.grade or '—' }}</p></td>
+                    <td class="text-center"><p class="text-xs mb-0">{{ a.scale_score|int if a.scale_score is not none else '—' }}</p></td>
+                    <td>
+                      {% if a.performance_level %}
+                      <span class="badge badge-sm {{ 'bg-danger' if a.performance_level == 1 else ('bg-warning' if a.performance_level == 2 else 'bg-success') }}">{{ a.performance_level }}</span>
+                      <span class="text-xs ms-1">{{ level_label(a.test_name, a.performance_level) }}</span>
+                      {% else %}<span class="text-xs">—</span>{% endif %}
+                    </td>
+                    <td class="text-center"><p class="text-xs mb-0">{{ '%+.1f'|format(a.dfs) if a.dfs is not none else '—' }}</p></td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% else %}
+            <p class="text-sm text-muted py-3">No test results found. Results come from <code>assessments.csv</code> uploads.</p>
+            {% endif %}
+          </div>
+
+          <!-- Tab: Risk Trend -->
+          <div class="tab-pane fade" id="pane-risk" role="tabpanel">
+            {% if risk_snapshots %}
+            <p class="text-xs text-muted mb-2">Early Warning risk score (0&ndash;100) from the weekly snapshots. 67+ is High risk, 34&ndash;66 Medium.</p>
+            <div style="position:relative;height:260px;">
+              <canvas id="chart-risk-trend"></canvas>
+            </div>
+            <script src="{{ url_for('static', filename='js/plugins/chartjs.min.js') }}"></script>
+            <script>
+            (function () {
+              const snaps = {{ risk_snapshots | map(attribute='snapshot_date') | map('string') | list | tojson }};
+              const total = {{ risk_snapshots | map(attribute='risk_score') | list | tojson }};
+              const att   = {{ risk_snapshots | map(attribute='attendance_score') | list | tojson }};
+              const acd   = {{ risk_snapshots | map(attribute='academic_score') | list | tojson }};
+              const beh   = {{ risk_snapshots | map(attribute='behavior_score') | list | tojson }};
+              let chart = null;
+              function draw() {
+                if (chart) return;
+                chart = new Chart(document.getElementById('chart-risk-trend'), {
+                  type: 'line',
+                  data: { labels: snaps, datasets: [
+                    { label: 'Risk score', data: total, borderColor: '#0b2a4a', backgroundColor: '#0b2a4a', borderWidth: 3, tension: 0.2 },
+                    { label: 'Attendance', data: att, borderColor: '#d97706', borderWidth: 1.5, borderDash: [4, 3], pointRadius: 2, tension: 0.2 },
+                    { label: 'Academic',   data: acd, borderColor: '#1d4ed8', borderWidth: 1.5, borderDash: [4, 3], pointRadius: 2, tension: 0.2 },
+                    { label: 'Behavior',   data: beh, borderColor: '#dc2626', borderWidth: 1.5, borderDash: [4, 3], pointRadius: 2, tension: 0.2 },
+                  ]},
+                  options: { responsive: true, maintainAspectRatio: false,
+                    plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } } },
+                    scales: { y: { min: 0, max: 100, grid: { color: '#e5e5e5' } }, x: { grid: { display: false } } } }
+                });
+              }
+              // Chart.js can't size a canvas inside a hidden tab, so draw when the tab is first shown.
+              document.getElementById('tab-risk').addEventListener('shown.bs.tab', draw);
+              if (document.getElementById('pane-risk').classList.contains('active')) draw();
+            })();
+            </script>
+            <div class="table-responsive mt-3">
+              <table class="table align-items-center mb-0 table-striped">
+                <thead>
+                  <tr>
+                    <th class="text-uppercase text-xxs font-weight-bolder">Snapshot</th>
+                    <th class="text-uppercase text-xxs font-weight-bolder text-center">Risk</th>
+                    <th class="text-uppercase text-xxs font-weight-bolder text-center">Absences</th>
+                    <th class="text-uppercase text-xxs font-weight-bolder text-center">Incidents</th>
+                    <th class="text-uppercase text-xxs font-weight-bolder text-center">F Grades</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for r in risk_snapshots|reverse %}
+                  <tr>
+                    <td><p class="text-xs font-weight-bold mb-0">{{ r.snapshot_date.strftime('%m/%d/%Y') }}</p></td>
+                    <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ r.risk_score }}</p></td>
+                    <td class="text-center"><p class="text-xs mb-0">{{ r.absences }}</p></td>
+                    <td class="text-center"><p class="text-xs mb-0">{{ r.incidents }}</p></td>
+                    <td class="text-center"><p class="text-xs mb-0">{{ r.f_count }}</p></td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% else %}
+            <p class="text-sm text-muted py-3">No risk snapshots yet. Snapshots are taken automatically every Monday; an administrator can also take one from the Early Warning page.</p>
             {% endif %}
           </div>
 

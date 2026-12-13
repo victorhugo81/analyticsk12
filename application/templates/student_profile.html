@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Student Profile: {{ student.last_name }}, {{ student.first_name }}</title>
+  <style>
+    @page { size: letter portrait; margin: 0.5in; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #1f2937; font-size: 11px; line-height: 1.35; margin: 0; background: #f3f4f6; }
+    .page { max-width: 8.5in; margin: 16px auto; background: #fff; padding: 0.5in; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+    .toolbar { max-width: 8.5in; margin: 16px auto 0; display: flex; gap: 8px; justify-content: flex-end; }
+    .toolbar button, .toolbar a { font: inherit; font-size: 13px; padding: 6px 14px; border: 1px solid #75808F; border-radius: 6px; background: #0b2a4a; color: #fff; cursor: pointer; text-decoration: none; }
+    .toolbar a { background: #fff; color: #0b2a4a; }
+    header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #0b2a4a; padding-bottom: 6px; margin-bottom: 10px; }
+    h1 { font-size: 18px; margin: 0; color: #0b2a4a; }
+    h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #0b2a4a; border-bottom: 1px solid #d1d5db; padding-bottom: 2px; margin: 14px 0 6px; }
+    .muted { color: #6b7280; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px 12px; }
+    .grid div b { display: block; font-size: 9px; text-transform: uppercase; color: #6b7280; font-weight: 600; }
+    .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+    .kpi { border: 1px solid #d1d5db; border-radius: 6px; padding: 6px 8px; }
+    .kpi .v { font-size: 16px; font-weight: 700; }
+    .kpi .l { font-size: 9px; text-transform: uppercase; color: #6b7280; }
+    .risk-high { color: #b91c1c; } .risk-medium { color: #b45309; } .risk-on_track { color: #15803d; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 3px 5px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+    th { font-size: 9px; text-transform: uppercase; color: #6b7280; font-weight: 600; }
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .tag { display: inline-block; border: 1px solid #9ca3af; border-radius: 4px; padding: 0 5px; margin: 0 4px 2px 0; font-size: 10px; }
+    footer { margin-top: 18px; padding-top: 6px; border-top: 1px solid #d1d5db; font-size: 9px; color: #6b7280; }
+    section { break-inside: avoid; }
+    @media print {
+      body { background: #fff; }
+      .toolbar { display: none; }
+      .page { margin: 0; padding: 0; box-shadow: none; max-width: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <a href="{{ url_for('routes.student_details', student_id=student.id) }}">Back to student</a>
+    <button type="button" onclick="window.print()">Print</button>
+  </div>
+
+  <div class="page">
+    <header>
+      <div>
+        <div class="muted">{{ org.organization_name if org else '' }} &middot; {{ student.site.site_name }}</div>
+        <h1>{{ student.last_name }}, {{ student.first_name }} {{ student.middle_name or '' }}</h1>
+      </div>
+      <div class="muted" style="text-align:right;">
+        Student Profile &middot; {{ student.schoolyr }}<br>
+        Printed {{ printed_at.strftime('%m/%d/%Y %I:%M %p') }}
+      </div>
+    </header>
+
+    <section>
+      <div class="grid">
+        <div><b>Student ID</b>{{ student.student_id }}</div>
+        <div><b>SSID</b>{{ student.ssid or '—' }}</div>
+        <div><b>Grade</b>{{ student.grade }}</div>
+        <div><b>Date of Birth</b>{{ student.date_of_birth.strftime('%m/%d/%Y') if student.date_of_birth else '—' }}</div>
+        <div><b>Gender</b>{{ {'M': 'Male', 'F': 'Female', 'X': 'Non-Binary', 'U': 'Unknown'}.get(student.gender, '—') }}</div>
+        <div><b>Race/Ethnicity</b>{{ ethnicity_label or '—' }}</div>
+        <div><b>Enrolled</b>{{ student.enter_date.strftime('%m/%d/%Y') if student.enter_date else '—' }}{% if student.exit_date %} &ndash; {{ student.exit_date.strftime('%m/%d/%Y') }}{% endif %}</div>
+        <div><b>Graduation Year</b>{{ student.gradyr or '—' }}</div>
+      </div>
+      <div style="margin-top:6px;">
+        <b class="muted" style="font-size:9px;text-transform:uppercase;">Programs:</b>
+        {% if student.english_status %}<span class="tag">Language: {{ student.english_status }}</span>{% endif %}
+        {% if student.disability %}<span class="tag">SWD ({{ student.disability }})</span>{% endif %}
+        {% if student.sed504 %}<span class="tag">504 Plan</span>{% endif %}
+        {% if student.frm_code in ('F', 'R') %}<span class="tag">Low Income (FRM)</span>{% endif %}
+        {% if student.foster %}<span class="tag">Foster Youth</span>{% endif %}
+        {% if student.dwelling %}<span class="tag">Homeless</span>{% endif %}
+        {% if student.migrant %}<span class="tag">Migrant</span>{% endif %}
+      </div>
+    </section>
+
+    <section>
+      <h2>Early Warning</h2>
+      {% if ews %}
+      <div class="kpis">
+        <div class="kpi"><div class="l">Risk score</div><div class="v risk-{{ ews.risk }}">{{ ews.risk_score }}</div><div class="muted">{{ {'high': 'High', 'medium': 'Medium', 'on_track': 'On Track'}.get(ews.risk, ews.risk) }}</div></div>
+        <div class="kpi"><div class="l">Absences ({{ student.schoolyr }})</div><div class="v">{{ ews.absences }}</div><div class="muted">{{ unexcused_count }} unexcused/tardy day(s)</div></div>
+        <div class="kpi"><div class="l">Incidents</div><div class="v">{{ ews.incidents }}</div></div>
+        <div class="kpi"><div class="l">F grades</div><div class="v">{{ ews.f_count }}</div></div>
+        <div class="kpi"><div class="l">Open interventions</div><div class="v">{{ ews.open_interventions }}</div></div>
+      </div>
+      {% if risk_snapshots|length > 1 %}
+      <p class="muted" style="margin:6px 0 0;">
+        Risk trend (weekly):
+        {% for r in risk_snapshots[-8:] %}{{ r.snapshot_date.strftime('%m/%d') }} {{ r.risk_score|round|int }}{% if not loop.last %} &rarr; {% endif %}{% endfor %}
+      </p>
+      {% endif %}
+      {% else %}
+      <p class="muted">No school year on this record, so no risk score.</p>
+      {% endif %}
+    </section>
+
+    <div class="two-col">
+      <section>
+        <h2>Current Courses &amp; Grades</h2>
+        {% if student.active_courses or year_grades %}
+        <table>
+          <thead><tr><th>Course</th><th>Term</th><th>Grade</th><th>Credits</th></tr></thead>
+          <tbody>
+            {% for gr in year_grades %}
+            <tr><td>{{ grade_course_names.get(gr.id, gr.grades_coursenum) }}</td><td>{{ gr.grades_term or '' }}</td><td>{{ gr.grades_grade or '—' }}</td><td>{{ gr.grades_credcomp if gr.grades_credcomp is not none else '' }}</td></tr>
+            {% endfor %}
+            {% if not year_grades %}
+            {% for c in student.active_courses %}
+            <tr><td>{{ c.course_name }}</td><td>{{ c.term_code or '' }}</td><td class="muted">in progress</td><td></td></tr>
+            {% endfor %}
+            {% endif %}
+          </tbody>
+        </table>
+        {% else %}<p class="muted">No courses or grades on file for {{ student.schoolyr }}.</p>{% endif %}
+
+        {% if grad_totals %}
+        <h2>Graduation Credits</h2>
+        <p style="margin:0 0 4px;">{{ grad_totals.completed }} of {{ grad_totals.required }} credits completed, {{ grad_totals.in_progress }} in progress.</p>
+        <table>
+          <thead><tr><th>Subject</th><th>Done</th><th>Req.</th></tr></thead>
+          <tbody>
+            {% for r in grad_subject_rows if r.remaining > 0 %}
+            <tr><td>{{ r.subject }}</td><td>{{ r.completed }}</td><td>{{ r.required }}</td></tr>
+            {% else %}
+            <tr><td colspan="3" class="muted">All subject requirements met or in progress.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% endif %}
+      </section>
+
+      <section>
+        <h2>Assessments</h2>
+        {% if latest_assessments %}
+        <table>
+          <thead><tr><th>Test</th><th>Subject</th><th>Score</th><th>Level</th></tr></thead>
+          <tbody>
+            {% for a in latest_assessments %}
+            <tr>
+              <td>{{ a.test_name }}{% if a.test_window %} ({{ a.test_window }}){% endif %}<br><span class="muted">{{ a.schoolyr }}</span></td>
+              <td>{{ a.subject }}</td>
+              <td>{{ a.scale_score|int if a.scale_score is not none else '—' }}{% if a.dfs is not none %}<br><span class="muted">DFS {{ '%+.0f'|format(a.dfs) }}</span>{% endif %}</td>
+              <td>{{ level_label(a.test_name, a.performance_level) if a.performance_level else '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}<p class="muted">No test results on file.</p>{% endif %}
+
+        <h2>Guardians</h2>
+        {% for p in student.parents %}
+        <p style="margin:0 0 4px;"><b>{{ p.first_name }} {{ p.last_name }}</b> <span class="muted">({{ p.relationship }})</span><br>
+          {{ p.phone or '' }}{% if p.phone and p.email %} &middot; {% endif %}{{ p.email or '' }}</p>
+        {% else %}<p class="muted">No guardians on file.</p>{% endfor %}
+      </section>
+    </div>
+
+    <section>
+      <h2>Interventions</h2>
+      {% if student_interventions %}
+      <table>
+        <thead><tr><th>Tier</th><th>Category</th><th>Description</th><th>Dates</th><th>Status</th></tr></thead>
+        <tbody>
+          {% for iv in student_interventions %}
+          <tr>
+            <td>{{ iv.tier }}</td><td>{{ iv.category }}</td><td>{{ iv.description }}</td>
+            <td>{{ iv.start_date.strftime('%m/%d/%Y') }}{% if iv.end_date %} &ndash; {{ iv.end_date.strftime('%m/%d/%Y') }}{% endif %}</td>
+            <td>{{ iv.status }}{% if iv.outcome %} ({{ iv.outcome }}){% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}<p class="muted">No interventions recorded.</p>{% endif %}
+    </section>
+
+    <section>
+      <h2>Discipline ({{ student.schoolyr }})</h2>
+      {% if year_incidents %}
+      <table>
+        <thead><tr><th>Date</th><th>Incident</th><th>Suspension days</th></tr></thead>
+        <tbody>
+          {% for i in year_incidents %}
+          <tr><td>{{ i.incident_date.strftime('%m/%d/%Y') if i.incident_date else '—' }}</td><td>{{ i.major or i.minor or '—' }}</td><td>{{ i.suspended_days or '' }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}<p class="muted">No incidents this school year.</p>{% endif %}
+    </section>
+
+    <footer>
+      Confidential student record (FERPA). Printed by {{ current_user.first_name }} {{ current_user.last_name }}; this view was logged. Do not leave unattended or share outside the student's educational team.
+    </footer>
+  </div>
+</body>
+</html>

@@ -1,0 +1,269 @@
+{% extends 'base.html' %}
+{% block content %}
+
+<div class="row">
+  <div class="col-12">
+    <div class="main-card-box card my-4">
+
+      <div class="card-header p-0 position-relative mt-n4 z-index-2">
+        <div class="bg-gradient-main shadow-dark border-radius-lg pt-4 pb-3 d-flex justify-content-between align-items-center flex-wrap">
+          <h2 class="text-white ps-3 mb-0">
+            <i class="material-symbols-rounded opacity-5">quiz</i> Assessments
+          </h2>
+          <a href="{{ url_for('routes.index') }}" class="btn btn-sm btn-outline-light no-print me-3 mb-0">
+            <i class="material-symbols-rounded icon-inline">arrow_back</i> Back to Home
+          </a>
+        </div>
+      </div>
+
+      <div class="card-body px-4 pb-5 pt-3">
+
+        <!-- Toolbar -->
+        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+          <p class="text-sm text-muted mb-0">
+            {% if test_name %}{{ test_name }}{% if test_window %} &middot; {{ test_window }}{% endif %} results, {{ schoolyr }}.{% else %}Test results imported from assessments.csv.{% endif %}
+          </p>
+          <div class="d-flex gap-2 no-print align-items-center flex-wrap">
+            {% if tests %}
+            <form method="get" class="d-flex gap-2 align-items-center">
+              <label for="test-select" class="text-xs text-muted mb-0">Test</label>
+              <select id="test-select" name="test" class="form-select form-select-sm" onchange="this.form.submit()">
+                {% for t in tests %}<option value="{{ t }}" {% if t == test_name %}selected{% endif %}>{{ t }}</option>{% endfor %}
+              </select>
+              {% if windows|length > 1 %}
+              <label for="window-select" class="text-xs text-muted mb-0">Window</label>
+              <select id="window-select" name="window" class="form-select form-select-sm" onchange="this.form.submit()">
+                {% for w in windows %}<option value="{{ w }}" {% if w == test_window %}selected{% endif %}>{{ w or 'Annual' }}</option>{% endfor %}
+              </select>
+              {% endif %}
+            </form>
+            {% endif %}
+            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="printDashboard()">
+              <i class="material-symbols-rounded icon-inline">picture_as_pdf</i> Export
+            </button>
+          </div>
+        </div>
+
+        {% if not tests %}
+        <div class="text-center text-muted py-5">
+          <i class="material-symbols-rounded" style="font-size:2.5rem;">quiz</i>
+          <p class="mb-1">No test results for {{ schoolyr }}.</p>
+          <p class="text-sm">Upload <code>assessments.csv</code> on the Bulk Upload page to see CAASPP, CAST, ELPAC or local test results here.</p>
+        </div>
+        {% else %}
+
+        <!-- KPI cards: one per subject -->
+        <div class="demo-kpi-grid">
+          {% for subj, st in subject_stats %}
+          <div class="demo-kpi">
+            <div class="demo-kpi-icon kpi-icon--info">
+              <i class="material-symbols-rounded">{{ 'menu_book' if subj == 'ELA' else ('calculate' if subj == 'Math' else ('science' if subj == 'Science' else 'record_voice_over')) }}</i>
+            </div>
+            <div>
+              <div class="demo-kpi-label">{{ subj }} &middot; {{ level_labels[2] }} or above</div>
+              <div class="demo-kpi-value">{{ st.pct_met if st.pct_met is not none else '—' }}{% if st.pct_met is not none %}%{% endif %}</div>
+              <div class="demo-kpi-sub">
+                {{ st.n }} tested{% if st.avg_dfs is not none %} &middot; avg DFS {{ '%+.1f'|format(st.avg_dfs) }}{% endif %}
+              </div>
+            </div>
+          </div>
+          {% endfor %}
+          {% if elpac %}
+          <div class="demo-kpi">
+            <div class="demo-kpi-icon" style="background:#dcfce7;">
+              <i class="material-symbols-rounded" style="color:#16a34a;">trending_up</i>
+            </div>
+            <div>
+              <div class="demo-kpi-label">ELPAC progress</div>
+              <div class="demo-kpi-value" style="color:#16a34a;">{{ elpac.pct if elpac.pct is not none else '—' }}{% if elpac.pct is not none %}%{% endif %}</div>
+              <div class="demo-kpi-sub">up a level or held Level 4 ({{ elpac.n }} with {{ prev_schoolyr }} scores)</div>
+            </div>
+          </div>
+          {% endif %}
+        </div>
+
+        <!-- Level distribution -->
+        <div class="row g-3 mb-3">
+          <div class="col-12">
+            <div class="chart-card">
+              <div class="chart-card-title">Performance Level Distribution</div>
+              <div class="chart-wrap chart-wrap--bar">
+                <canvas id="chart-levels"></canvas>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {% if elpac and elpac.n %}
+        <div class="row g-3 mb-3">
+          <div class="col-12">
+            <div class="chart-card">
+              <div class="chart-card-title">ELPAC Overall: change since {{ prev_schoolyr }}</div>
+              <p class="text-xs text-muted mb-3">Students with an ELPAC Overall level in both years. This is a simplified version of the state's English Learner Progress Indicator: it uses the four reported levels only, not the state's split of Levels 2 and 3, so it will not match the CA School Dashboard exactly.</p>
+              <div class="row g-3">
+                {% for label, val, color in [('Moved up a level', elpac.up, '#16a34a'), ('Held Level 4', elpac.held4, '#16a34a'), ('Stayed the same (1–3)', elpac.same, '#64748b'), ('Dropped a level', elpac.down, '#dc2626')] %}
+                <div class="col-6 col-md-3">
+                  <div class="border rounded-3 px-3 py-2">
+                    <div class="text-xs text-muted">{{ label }}</div>
+                    <div class="fw-bold" style="color:{{ color }};">{{ val }} <span class="text-muted fw-normal text-sm">({{ (val / elpac.n * 100)|round(1) }}%)</span></div>
+                  </div>
+                </div>
+                {% endfor %}
+              </div>
+            </div>
+          </div>
+        </div>
+        {% endif %}
+
+        <!-- By grade -->
+        <div class="row g-3 mb-3">
+          <div class="col-12">
+            <div class="chart-card">
+              <div class="chart-card-title">Results by Grade</div>
+              <div class="table-responsive mt-2">
+                <table class="table table-sm table-hover align-middle mb-0">
+                  <thead>
+                    <tr>
+                      <th class="text-xs text-uppercase text-muted fw-bold">Grade</th>
+                      {% for subj in subjects %}
+                      <th class="text-xs text-uppercase text-muted fw-bold text-center">{{ subj }} tested</th>
+                      <th class="text-xs text-uppercase text-muted fw-bold text-center">{{ subj }} % {{ level_labels[2]|replace('Standard ', '') }}+</th>
+                      {% if has_dfs %}<th class="text-xs text-uppercase text-muted fw-bold text-center">{{ subj }} avg DFS</th>{% endif %}
+                      {% endfor %}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {% for grade, cells in grade_rows %}
+                    <tr>
+                      <td class="fw-bold">{{ grade }}</td>
+                      {% for st in cells %}
+                      <td class="text-center">{{ st.n or '—' }}</td>
+                      <td class="text-center">{{ (st.pct_met ~ '%') if st.pct_met is not none else '—' }}</td>
+                      {% if has_dfs %}<td class="text-center">{{ '%+.1f'|format(st.avg_dfs) if st.avg_dfs is not none else '—' }}</td>{% endif %}
+                      {% endfor %}
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="{{ 1 + subjects|length * (3 if has_dfs else 2) }}" class="text-center text-muted py-4">No grade information in these results.</td></tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- By student group -->
+        <div class="row g-3 mb-3">
+          <div class="col-12">
+            <div class="chart-card">
+              <div class="chart-card-title">Results by Student Group</div>
+              <p class="text-xs text-muted mb-2">Groups with fewer than {{ min_group_n }} students tested are suppressed (shown as *), as on the CA School Dashboard. "Unduplicated" counts each student once if they are an English Learner, low income or foster youth (the LCFF definition).</p>
+              <div class="table-responsive mt-2">
+                <table class="table table-sm table-hover align-middle mb-0">
+                  <thead>
+                    <tr>
+                      <th class="text-xs text-uppercase text-muted fw-bold">Group</th>
+                      {% for subj in subjects %}
+                      <th class="text-xs text-uppercase text-muted fw-bold text-center">{{ subj }} tested</th>
+                      <th class="text-xs text-uppercase text-muted fw-bold text-center">{{ subj }} % {{ level_labels[2]|replace('Standard ', '') }}+</th>
+                      {% if has_dfs %}<th class="text-xs text-uppercase text-muted fw-bold text-center">{{ subj }} avg DFS</th>{% endif %}
+                      {% endfor %}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {% for label, cells in group_rows %}
+                    <tr>
+                      <td class="{{ 'fw-bold' if loop.first }}">{{ label }}</td>
+                      {% for st in cells %}
+                        {% if st.suppressed %}
+                        <td class="text-center text-muted">*</td><td class="text-center text-muted">*</td>{% if has_dfs %}<td class="text-center text-muted">*</td>{% endif %}
+                        {% else %}
+                        <td class="text-center">{{ st.n or '—' }}</td>
+                        <td class="text-center">{{ (st.pct_met ~ '%') if st.pct_met is not none else '—' }}</td>
+                        {% if has_dfs %}<td class="text-center">{{ '%+.1f'|format(st.avg_dfs) if st.avg_dfs is not none else '—' }}</td>{% endif %}
+                        {% endif %}
+                      {% endfor %}
+                    </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+              {% if has_dfs %}
+              <p class="text-xs text-muted mt-2 mb-0">DFS (Distance from Standard) is the average number of scale-score points above (+) or below (−) the "Standard Met" cut score for each student's grade.</p>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+        {% endif %}
+
+      </div>
+    </div>
+  </div>
+</div>
+
+{% if tests %}
+<script src="{{ url_for('static', filename='js/plugins/chartjs.min.js') }}"></script>
+<script>
+const _subjects     = {{ subjects | tojson }};
+const _levelLabels  = {{ level_labels | tojson }};
+const _levelCounts  = {{ subject_stats | map(attribute=1) | map(attribute='levels') | list | tojson }};
+const LEVEL_COLORS  = ['#dc2626', '#d97706', '#16a34a', '#1d4ed8'];
+
+// One horizontal 100%-stacked bar per subject, segments = performance levels.
+const _datasets = _levelLabels.map((label, k) => ({
+  label: label,
+  data: _levelCounts.map(c => { const t = c.reduce((a, b) => a + b, 0); return t ? +(c[k] / t * 100).toFixed(1) : 0; }),
+  backgroundColor: LEVEL_COLORS[k],
+})).filter((ds, k) => _levelCounts.some(c => c[k] > 0));
+
+new Chart(document.getElementById('chart-levels'), {
+  type: 'bar',
+  data: { labels: _subjects, datasets: _datasets },
+  options: {
+    indexAxis: 'y', responsive: true, maintainAspectRatio: false,
+    plugins: {
+      legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } },
+      tooltip: { callbacks: { label: ctx => ` ${ctx.dataset.label}: ${ctx.parsed.x}%` } }
+    },
+    scales: {
+      x: { stacked: true, max: 100, ticks: { callback: v => v + '%', color: '#737373' }, grid: { color: '#e5e5e5' } },
+      y: { stacked: true, ticks: { color: '#374151', font: { size: 12, weight: '600' } }, grid: { display: false } }
+    }
+  }
+});
+
+function printDashboard() {
+  const body = document.querySelector('.card-body');
+  const swaps = [];
+  const decodePromises = [];
+  document.querySelectorAll('.chart-wrap canvas').forEach(canvas => {
+    const chartInstance = Chart.getChart(canvas);
+    if (chartInstance) chartInstance.update('none');
+    const img = document.createElement('img');
+    img.src = canvas.toDataURL('image/png');
+    img.style.cssText = 'width:100%;height:100%;object-fit:fill;display:block;';
+    canvas.insertAdjacentElement('afterend', img);
+    canvas.style.display = 'none';
+    swaps.push({ canvas, img });
+    decodePromises.push(img.decode ? img.decode().catch(() => {}) : Promise.resolve());
+  });
+  const PAGE_W = Math.round((279.4 - 8) / 25.4 * 96);
+  function applyZoom() {
+    body.style.zoom = '1';
+    void body.offsetHeight;
+    body.style.zoom = Math.min(PAGE_W / body.scrollWidth, 1).toFixed(4);
+  }
+  function cleanup() {
+    body.style.zoom = '';
+    swaps.forEach(({ canvas, img }) => { canvas.style.display = ''; img.remove(); });
+    window.removeEventListener('beforeprint', applyZoom);
+    window.removeEventListener('afterprint', cleanup);
+  }
+  window.addEventListener('beforeprint', applyZoom);
+  window.addEventListener('afterprint', cleanup);
+  Promise.all(decodePromises).then(() => window.print());
+}
+</script>
+{% endif %}
+
+{% endblock %}

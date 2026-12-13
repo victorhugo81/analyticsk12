@@ -365,6 +365,36 @@
                   <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>demographics.csv</code>, <code>absences.csv</code>, <code>behavioral_incidents.csv</code></p>
                 </div>
 
+                <div class="col-sm-6">
+                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
+                    <div class="d-flex align-items-center gap-2">
+                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">quiz</i>
+                      <span class="text-sm">Assessments</span>
+                    </div>
+                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
+                      <input class="form-check-input" type="checkbox" role="switch"
+                             name="show_assessments" id="show_assessments"
+                             {% if organization.show_assessments %}checked{% endif %}>
+                    </div>
+                  </div>
+                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>assessments.csv</code></p>
+                </div>
+
+                <div class="col-sm-6">
+                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
+                    <div class="d-flex align-items-center gap-2">
+                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">assignment</i>
+                      <span class="text-sm">LCAP Metrics</span>
+                    </div>
+                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
+                      <input class="form-check-input" type="checkbox" role="switch"
+                             name="show_lcap" id="show_lcap"
+                             {% if organization.show_lcap %}checked{% endif %}>
+                    </div>
+                  </div>
+                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>demographics.csv</code>, <code>absences.csv</code>, <code>behavioral_incidents.csv</code>, <code>assessments.csv</code>, <code>grades.csv</code></p>
+                </div>
+
               </div>
 
               <div class="input-group justify-content-end gap-2">

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Attendance Letters</title>
+  <style>
+    @page { size: letter portrait; margin: 0.75in; }
+    body { font-family: Georgia, "Times New Roman", serif; color: #111; font-size: 12pt; line-height: 1.45; margin: 0; background: #f3f4f6; }
+    .toolbar { max-width: 8.5in; margin: 16px auto; display: flex; gap: 8px; justify-content: flex-end; align-items: center; font-family: -apple-system, "Segoe UI", Arial, sans-serif; font-size: 13px; }
+    .toolbar button, .toolbar a { font: inherit; padding: 6px 14px; border: 1px solid #75808F; border-radius: 6px; background: #0b2a4a; color: #fff; cursor: pointer; text-decoration: none; }
+    .toolbar a { background: #fff; color: #0b2a4a; }
+    .letter { max-width: 8.5in; margin: 0 auto 16px; background: #fff; padding: 0.75in; box-shadow: 0 1px 4px rgba(0,0,0,.08); page-break-after: always; break-after: page; }
+    .letter:last-child { page-break-after: auto; break-after: auto; }
+    h1 { font-size: 15pt; margin: 0 0 18px; }
+    .body { white-space: pre-line; }
+    @media print {
+      body { background: #fff; }
+      .toolbar { display: none; }
+      .letter { margin: 0; padding: 0; box-shadow: none; max-width: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <span>{{ letters|length }} letter(s)</span>
+    <a href="{{ url_for('routes.attendance_letters') }}">Back</a>
+    <button type="button" onclick="window.print()">Print</button>
+    <form method="post" action="{{ url_for('routes.record_attendance_letters') }}" style="margin:0;"
+          onsubmit="return confirm('Record these {{ letters|length }} letter(s) as sent? This also adds an Attendance intervention for each student.');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="lang" value="{{ lang }}">
+      {% for sid in student_ids %}<input type="hidden" name="student_id" value="{{ sid }}">{% endfor %}
+      <button type="submit">Record as sent</button>
+    </form>
+  </div>
+
+  {% for l in letters %}
+  <div class="letter">
+    <h1>{{ l.title }}</h1>
+    <div class="body">{{ l.body }}</div>
+  </div>
+  {% endfor %}
+</body>
+</html>

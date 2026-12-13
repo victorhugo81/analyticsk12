@@ -23,7 +23,8 @@ def run_org_ftp_schedule():
         from application.routes import (
             _process_sites_rows, _process_student_rows, _process_staff_rows,
             _process_courses_rows, _process_master_schedule_rows,
-            _process_student_schedule_rows, _process_parents_rows, _format_skip_summary
+            _process_student_schedule_rows, _process_parents_rows, _format_skip_summary,
+            _process_assessment_rows
         )
         from werkzeug.security import generate_password_hash
 
@@ -66,6 +67,7 @@ def run_org_ftp_schedule():
         master_schedule_path    = f'{ftp_dir}/master_schedule.csv'
         students_schedule_path  = f'{ftp_dir}/students_schedule.csv'
         parents_path            = f'{ftp_dir}/parents.csv'
+        assessments_path        = f'{ftp_dir}/assessments.csv'
 
         users_added   = users_updated = total_records = 0
         sites_added   = sites_updated = 0
@@ -241,6 +243,29 @@ def run_org_ftp_schedule():
             except ftplib.error_perm:
                 pass  # parents.csv absent — skip
 
+            # --- assessments.csv (optional) ---
+            assess_buf = io.BytesIO()
+            try:
+                ftp.retrbinary(f'RETR {assessments_path}', assess_buf.write)
+                _assess_raw = assess_buf.getvalue()
+                try:
+                    _assess_text = _assess_raw.decode('utf-8-sig')
+                except UnicodeDecodeError:
+                    _assess_text = _assess_raw.decode('latin-1')
+                assess_rows = list(csv.DictReader(_assess_text.splitlines()))
+                assess_added, assess_updated, _ = _process_assessment_rows(assess_rows)
+                db.session.commit()
+                db.session.add(BulkUploadLog(
+                    filename='[Assessments] [Scheduled] assessments.csv',
+                    total_records=len(assess_rows),
+                    users_added=assess_added,
+                    users_updated=assess_updated,
+                    status='success'
+                ))
+                db.session.commit()
+            except ftplib.error_perm:
+                pass  # assessments.csv absent — skip
+
             # --- users.csv ---
             # Optional like every other file (see CLAUDE.md "FTP sync treats every file as
             # optional" and the manual sync in routes.py): a district that doesn't publish
@@ -357,3 +382,20 @@ def run_org_ftp_schedule():
             except Exception:
                 db.session.rollback()
             logger.error(f'Scheduled FTP import failed: {e}', exc_info=True)
+
+
+def run_weekly_risk_snapshot():
+    """Weekly Early Warning snapshot (registered in main.py, Mondays 05:00 server time).
+
+    Saves every active student's risk score so the Early Warning page and student pages can
+    show trends. Safe to run more than once a day — see routes._take_risk_snapshot."""
+    from main import db, scheduler
+
+    with scheduler.app.app_context():
+        from application.routes import _take_risk_snapshot
+        try:
+            count = _take_risk_snapshot()
+            logger.info('Weekly risk snapshot saved for %d students.', count)
+        except Exception:
+            db.session.rollback()
+            logger.exception('Weekly risk snapshot failed.')

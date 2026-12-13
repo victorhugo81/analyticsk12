@@ -14,9 +14,9 @@
   <div class="dashboard-grid mb-4">
 
     {% if not org or org.show_demographics %}
-    <a href="/demographics" class="dash-card dash-card--primary">
+    <a href="/demographics" class="dash-card dash-card--demographics">
     {% else %}
-    <div class="dash-card dash-card--primary dash-card--disabled" aria-disabled="true">
+    <div class="dash-card dash-card--demographics dash-card--disabled" aria-disabled="true">
     {% endif %}
       <div class="dash-card-body">
         <div class="dash-card-icon"><i class="material-symbols-rounded">groups</i></div>
@@ -27,9 +27,9 @@
     {% if not org or org.show_demographics %}</a>{% else %}</div>{% endif %}
 
     {% if not org or org.show_absenteeism %}
-    <a href="/absenteeism" class="dash-card dash-card--warning">
+    <a href="/absenteeism" class="dash-card dash-card--absenteeism">
     {% else %}
-    <div class="dash-card dash-card--warning dash-card--disabled" aria-disabled="true">
+    <div class="dash-card dash-card--absenteeism dash-card--disabled" aria-disabled="true">
     {% endif %}
       <div class="dash-card-body">
         <div class="dash-card-icon"><i class="material-symbols-rounded">event_available</i></div>
@@ -40,9 +40,9 @@
     {% if not org or org.show_absenteeism %}</a>{% else %}</div>{% endif %}
 
     {% if not org or org.show_discipline %}
-    <a href="/discipline" class="dash-card dash-card--critical">
+    <a href="/discipline" class="dash-card dash-card--discipline">
     {% else %}
-    <div class="dash-card dash-card--critical dash-card--disabled" aria-disabled="true">
+    <div class="dash-card dash-card--discipline dash-card--disabled" aria-disabled="true">
     {% endif %}
       <div class="dash-card-body">
         <div class="dash-card-icon"><i class="material-symbols-rounded">gavel</i></div>
@@ -53,9 +53,9 @@
     {% if not org or org.show_discipline %}</a>{% else %}</div>{% endif %}
 
     {% if not org or org.show_swd %}
-    <a href="/swd" class="dash-card dash-card--info">
+    <a href="/swd" class="dash-card dash-card--swd">
     {% else %}
-    <div class="dash-card dash-card--info dash-card--disabled" aria-disabled="true">
+    <div class="dash-card dash-card--swd dash-card--disabled" aria-disabled="true">
     {% endif %}
       <div class="dash-card-body">
         <div class="dash-card-icon"><i class="material-symbols-rounded">accessibility_new</i></div>
@@ -66,9 +66,9 @@
     {% if not org or org.show_swd %}</a>{% else %}</div>{% endif %}
 
     {% if not org or org.show_el_progress %}
-    <a href="{{ url_for('routes.el_progress_dashboard') }}" class="dash-card dash-card--info">
+    <a href="{{ url_for('routes.el_progress_dashboard') }}" class="dash-card dash-card--el-progress">
     {% else %}
-    <div class="dash-card dash-card--info dash-card--disabled" aria-disabled="true">
+    <div class="dash-card dash-card--el-progress dash-card--disabled" aria-disabled="true">
     {% endif %}
       <div class="dash-card-body">
         <div class="dash-card-icon"><i class="material-symbols-rounded">translate</i></div>
@@ -85,9 +85,9 @@
   <div class="dashboard-grid mb-4">
 
     {% if not org or org.show_registration %}
-    <a href="/registration" class="dash-card dash-card--primary">
+    <a href="/registration" class="dash-card dash-card--registration">
     {% else %}
-    <div class="dash-card dash-card--primary dash-card--disabled" aria-disabled="true">
+    <div class="dash-card dash-card--registration dash-card--disabled" aria-disabled="true">
     {% endif %}
       <div class="dash-card-body">
         <div class="dash-card-icon"><i class="material-symbols-rounded">how_to_reg</i></div>
@@ -100,7 +100,7 @@
     <!-- Not a single anchor wrapper like the other cards — this one has four
          distinct destinations (overview + 3 grade bands), so the card is a
          plain container and each link is its own anchor. -->
-    <div class="dash-card dash-card--primary{{ ' dash-card--disabled' if org and not org.show_enrollment else '' }}"
+    <div class="dash-card dash-card--enrollment{{ ' dash-card--disabled' if org and not org.show_enrollment else '' }}"
          {{ 'aria-disabled="true"' if org and not org.show_enrollment else '' }}>
       <div class="dash-card-body">
         <div class="dash-card-icon"><i class="material-symbols-rounded">school</i></div>
@@ -118,9 +118,9 @@
     </div>
 
     {% if not org or org.show_attendance_rates %}
-    <a href="/attendance-rates" class="dash-card dash-card--warning">
+    <a href="/attendance-rates" class="dash-card dash-card--attendance-rates">
     {% else %}
-    <div class="dash-card dash-card--warning dash-card--disabled" aria-disabled="true">
+    <div class="dash-card dash-card--attendance-rates dash-card--disabled" aria-disabled="true">
     {% endif %}
       <div class="dash-card-body">
         <div class="dash-card-icon"><i class="material-symbols-rounded">fact_check</i></div>
@@ -137,9 +137,9 @@
   <div class="dashboard-grid">
 
     {% if not org or org.show_early_warning %}
-    <a href="{{ url_for('routes.early_warning') }}" class="dash-card dash-card--critical">
+    <a href="{{ url_for('routes.early_warning') }}" class="dash-card dash-card--early-warning">
     {% else %}
-    <div class="dash-card dash-card--critical dash-card--disabled" aria-disabled="true">
+    <div class="dash-card dash-card--early-warning dash-card--disabled" aria-disabled="true">
     {% endif %}
       <div class="dash-card-body">
         <div class="dash-card-icon"><i class="material-symbols-rounded">crisis_alert</i></div>
@@ -150,9 +150,9 @@
     {% if not org or org.show_early_warning %}</a>{% else %}</div>{% endif %}
 
     {% if not org or org.show_calpads %}
-    <a href="{{ url_for('routes.calpads_compliance') }}" class="dash-card dash-card--warning">
+    <a href="{{ url_for('routes.calpads_compliance') }}" class="dash-card dash-card--calpads">
     {% else %}
-    <div class="dash-card dash-card--warning dash-card--disabled" aria-disabled="true">
+    <div class="dash-card dash-card--calpads dash-card--disabled" aria-disabled="true">
     {% endif %}
       <div class="dash-card-body">
         <div class="dash-card-icon"><i class="material-symbols-rounded">verified_user</i></div>
@@ -163,9 +163,9 @@
     {% if not org or org.show_calpads %}</a>{% else %}</div>{% endif %}
 
     {% if not org or org.show_graduation %}
-    <a href="{{ url_for('routes.graduation_status') }}" class="dash-card dash-card--good">
+    <a href="{{ url_for('routes.graduation_status') }}" class="dash-card dash-card--graduation">
     {% else %}
-    <div class="dash-card dash-card--good dash-card--disabled" aria-disabled="true">
+    <div class="dash-card dash-card--graduation dash-card--disabled" aria-disabled="true">
     {% endif %}
       <div class="dash-card-body">
         <div class="dash-card-icon"><i class="material-symbols-rounded">school</i></div>
@@ -176,9 +176,9 @@
     {% if not org or org.show_graduation %}</a>{% else %}</div>{% endif %}
 
     {% if not org or org.show_equity_gaps %}
-    <a href="{{ url_for('routes.equity_gaps_dashboard') }}" class="dash-card dash-card--info">
+    <a href="{{ url_for('routes.equity_gaps_dashboard') }}" class="dash-card dash-card--equity-gaps">
     {% else %}
-    <div class="dash-card dash-card--info dash-card--disabled" aria-disabled="true">
+    <div class="dash-card dash-card--equity-gaps dash-card--disabled" aria-disabled="true">
     {% endif %}
       <div class="dash-card-body">
         <div class="dash-card-icon"><i class="material-symbols-rounded">balance</i></div>
@@ -187,6 +187,32 @@
         {% if not org or org.show_equity_gaps %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
       </div>
     {% if not org or org.show_equity_gaps %}</a>{% else %}</div>{% endif %}
+
+    {% if not org or org.show_assessments %}
+    <a href="{{ url_for('routes.assessments_dashboard') }}" class="dash-card dash-card--assessments">
+    {% else %}
+    <div class="dash-card dash-card--assessments dash-card--disabled" aria-disabled="true">
+    {% endif %}
+      <div class="dash-card-body">
+        <div class="dash-card-icon"><i class="material-symbols-rounded">quiz</i></div>
+        <div class="dash-card-title">Assessments</div>
+        <div class="dash-card-desc">CAASPP, CAST and ELPAC results: percent meeting standard, distance from standard, and results by grade and student group.</div>
+        {% if not org or org.show_assessments %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
+      </div>
+    {% if not org or org.show_assessments %}</a>{% else %}</div>{% endif %}
+
+    {% if not org or org.show_lcap %}
+    <a href="{{ url_for('routes.lcap_dashboard') }}" class="dash-card dash-card--lcap">
+    {% else %}
+    <div class="dash-card dash-card--lcap dash-card--disabled" aria-disabled="true">
+    {% endif %}
+      <div class="dash-card-body">
+        <div class="dash-card-icon"><i class="material-symbols-rounded">assignment</i></div>
+        <div class="dash-card-title">LCAP Metrics</div>
+        <div class="dash-card-desc">State-priority metrics by student group for the LCAP, with small-group suppression and CSV export.</div>
+        {% if not org or org.show_lcap %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
+      </div>
+    {% if not org or org.show_lcap %}</a>{% else %}</div>{% endif %}
 
   </div>
 

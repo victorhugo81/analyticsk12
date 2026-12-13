@@ -1,0 +1,71 @@
+{% extends 'base.html' %}
+{% block content %}
+
+<div class="row">
+  <div class="col-12">
+    <div class="main-card-box card my-4">
+
+      <div class="card-header p-0 position-relative mt-n4 z-index-2">
+        <div class="bg-gradient-main shadow-dark border-radius-lg pt-4 pb-3 d-flex justify-content-between align-items-center flex-wrap">
+          <h2 class="text-white ps-3 mb-0">
+            <i class="material-symbols-rounded opacity-5">settings</i> Attendance Letter Settings
+          </h2>
+          <a href="{{ url_for('routes.attendance_letters') }}" class="btn btn-sm btn-outline-light me-3 mb-0">
+            <i class="material-symbols-rounded icon-inline">arrow_back</i> Back to letters
+          </a>
+        </div>
+      </div>
+
+      <div class="card-body px-4 pb-5 pt-3">
+        <div class="alert alert-warning text-sm text-dark" role="note">
+          The default wording follows California Education Code 48260.5, 48261 and 48262/48263. Have district counsel review it, in both languages, before the first mailing.
+        </div>
+
+        <form method="post">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+          <h5 class="mt-3">Thresholds</h5>
+          <p class="text-sm text-muted">Number of days with an unexcused absence or a 30+ minute tardy that triggers each letter. State law classifies a student as truant at 3.</p>
+          <div class="row g-3 mb-4">
+            {% for i in (1, 2, 3) %}
+            <div class="col-12 col-sm-4 col-lg-2">
+              <label for="tier{{ i }}" class="form-label text-sm">Letter {{ i }}</label>
+              <input type="number" min="1" max="200" class="form-control" id="tier{{ i }}" name="tier{{ i }}" value="{{ thresholds[i - 1] }}" required>
+            </div>
+            {% endfor %}
+          </div>
+
+          <h5>Letter wording</h5>
+          <p class="text-sm text-muted mb-1">Placeholders, replaced when the letter prints:</p>
+          <p class="text-sm mb-3">{% for p in placeholders %}<code>{{ '{' ~ p ~ '}' }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+
+          {% for tier in (1, 2, 3) %}
+          {% for code, name in langs.items() %}
+          {% set t = templates[(tier, code)] %}
+          {% set key = tier ~ '_' ~ code %}
+          <div class="border rounded-3 p-3 mb-3">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+              <strong>Letter {{ tier }} &middot; {{ name }}</strong>
+              <span class="text-xs {{ 'text-primary' if t.custom else 'text-muted' }}">{{ 'Customized' if t.custom else 'Default wording' }}</span>
+            </div>
+            <label for="title_{{ key }}" class="form-label text-sm">Title</label>
+            <input type="text" class="form-control mb-2" id="title_{{ key }}" name="title_{{ key }}" maxlength="200" value="{{ t.title }}">
+            <label for="body_{{ key }}" class="form-label text-sm">Body</label>
+            <textarea class="form-control" id="body_{{ key }}" name="body_{{ key }}" rows="12">{{ t.body }}</textarea>
+            {% if t.custom %}
+            <div class="form-check mt-2">
+              <input class="form-check-input" type="checkbox" id="reset_{{ key }}" name="reset_{{ key }}" value="1">
+              <label class="form-check-label text-sm" for="reset_{{ key }}">Restore the default wording for this letter</label>
+            </div>
+            {% endif %}
+          </div>
+          {% endfor %}
+          {% endfor %}
+
+          <button type="submit" class="btn btn-primary">Save settings</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

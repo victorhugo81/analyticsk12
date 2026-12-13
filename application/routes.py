@@ -1,10 +1,10 @@
-from flask import Blueprint, render_template, redirect, url_for, request, flash, abort, current_app, send_from_directory, jsonify, session, make_response
+from flask import Blueprint, render_template, redirect, url_for, request, flash, abort, current_app, send_from_directory, jsonify, session, make_response, g
 from flask_limiter.util import get_remote_address
 from flask_login import login_user, login_required, logout_user, current_user
 from flask_paginate import Pagination, get_page_args
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
-from .models import User, Role, Site, Notification, Organization, BulkUploadLog, AuditLog, Student, Teacher, Course, Parent, Absence, Incident, Grade, student_course, GraduationRequirement, StudentSubjectCredits, Intervention
+from .models import User, Role, Site, Notification, Organization, BulkUploadLog, AuditLog, Student, Teacher, Course, Parent, Absence, Incident, Grade, student_course, GraduationRequirement, StudentSubjectCredits, Intervention, Assessment, RiskSnapshot, LetterTemplate, AttendanceLetter
 from .forms import LoginForm, UserForm, RoleForm, SiteForm, NotificationForm, OrganizationForm, EmailConfigForm, StudentForm, TeacherForm, CourseForm, ParentForm, GraduationRequirementForm, InterventionForm
 from .utils import validate_password, validate_file_upload, encrypt_mail_password, decrypt_mail_password, hash_email, hash_ssid, make_ftp_client
 from .email_utils import send_temp_password_email, send_password_updated_email
@@ -12,6 +12,7 @@ from main import db, login_manager, mail, limiter, scheduler
 from flask_mail import Message
 from datetime import datetime, timedelta, timezone
 import time, os, re, csv, logging, secrets, ftplib, io, socket, ssl
+from collections import defaultdict
 from sqlalchemy.sql import func
 from sqlalchemy import case
 from sqlalchemy.orm import joinedload
@@ -337,6 +338,89 @@ def _clamp_site_filter(site_filter):
         return site_filter
     allowed = {str(i) for i in current_user.allowed_site_ids}
     return site_filter if site_filter in allowed else str(current_user.site_id)
+
+def _teacher_student_ids():
+    """Student-level scope for Teacher-role users.
+
+    Returns None for every other role (no student-level restriction beyond sites). For a
+    Teacher, returns the set of district student_ids enrolled (not dropped) in a course
+    section they teach — matched through User.teacher_record (email blind index). A Teacher
+    with no linked staff record gets an empty set: they see no students rather than all of
+    them. Uses the business student_id (not Student.id) so a current student's prior-year
+    records stay visible too. Cached per request on flask.g.
+    """
+    if not current_user.is_authenticated or not current_user.is_teacher:
+        return None
+    if 'teacher_student_ids' not in g:
+        teacher = current_user.teacher_record
+        ids = set()
+        if teacher:
+            ids = {r[0] for r in (
+                db.session.query(Student.student_id)
+                .join(student_course, student_course.c.student_id == Student.id)
+                .join(Course, Course.id == student_course.c.course_id)
+                .filter(Course.teacher_id == teacher.id, student_course.c.leave_date.is_(None))
+                .distinct().all()
+            )}
+        g.teacher_student_ids = ids
+    return g.teacher_student_ids
+
+
+def _scope_students(query):
+    """Narrow any query that involves Student to the current Teacher's own students
+    (no-op for other roles). Use on every student-level list."""
+    ids = _teacher_student_ids()
+    if ids is None:
+        return query
+    return query.filter(Student.student_id.in_(ids)) if ids else query.filter(db.false())
+
+
+def _student_visible(student):
+    ids = _teacher_student_ids()
+    return ids is None or student.student_id in ids
+
+
+def require_student_access(student):
+    """require_site_access() plus, for Teachers, the student must be one of their own."""
+    require_site_access(student.site_id)
+    if not _student_visible(student):
+        abort(403)
+
+
+def _teacher_ssid_keys():
+    """For Teachers: (ssid_hashes, plaintext_ssids) of their students, for scoping Absence
+    (keyed by ssid_hash) and Incident (keyed by plaintext sisid). None for other roles."""
+    ids = _teacher_student_ids()
+    if ids is None:
+        return None
+    if not ids:
+        return set(), set()
+    key = current_app.config['DATA_ENCRYPTION_KEY']
+    rows = (Student.query.with_entities(Student.ssid_hash, Student.ssid_enc)
+            .filter(Student.student_id.in_(ids)).all())
+    hashes = {r.ssid_hash for r in rows if r.ssid_hash}
+    plain = {decrypt_mail_password(r.ssid_enc, key) for r in rows if r.ssid_enc}
+    plain.discard('')
+    return hashes, plain
+
+
+def _require_not_teacher():
+    """Attendance letters and similar staff workflows aren't available to Teacher logins."""
+    if current_user.is_teacher:
+        abort(403)
+
+
+@routes_blueprint.app_context_processor
+def inject_teacher_link_status():
+    """Lets base.html warn a Teacher-role user whose login isn't linked to a staff record
+    (they see no students until staff.csv lists them under the same email)."""
+    try:
+        unlinked = bool(current_user.is_authenticated and current_user.is_teacher
+                        and current_user.teacher_record is None)
+    except Exception:
+        unlinked = False
+    return dict(teacher_unlinked=unlinked)
+
 
 # ****************** Forbidden Error Page *******************************
 @routes_blueprint.app_errorhandler(403)
@@ -666,7 +750,7 @@ def card_visibility():
     org = Organization.query.get_or_404(1)
     cards = ['demographics', 'absenteeism', 'discipline', 'swd',
              'registration', 'enrollment', 'attendance_rates', 'early_warning', 'calpads', 'graduation',
-             'el_progress', 'equity_gaps']
+             'el_progress', 'equity_gaps', 'assessments', 'lcap']
     for card in cards:
         setattr(org, f'show_{card}', f'show_{card}' in request.form)
 
@@ -1617,13 +1701,29 @@ PARENTS_REQUIRED = ['first_name', 'last_name', 'relationship', 'stu_id']
 
 ABSENCES_REQUIRED = ['stu_id', 'site_id', 'abs_date', 'schoolyr']
 
+# absences.csv's optional `absence_type` column -> Absence.absence_type. Anything else
+# (including blank) is stored as NULL = "unverified", which never counts toward truancy.
+_ABSENCE_TYPE_CODES = {
+    'U': 'U', 'UNEXCUSED': 'U', 'UNX': 'U', 'TRUANT': 'U',
+    'E': 'E', 'EXCUSED': 'E', 'EXC': 'E',
+    'T': 'T', 'TARDY': 'T', 'TARDY30': 'T',
+}
+
+
+def _parse_absence_type(raw):
+    return _ABSENCE_TYPE_CODES.get((raw or '').strip().upper())
+
 
 INCIDENTS_REQUIRED = ['stu_id', 'site_id', 'incident_id', 'incident_date', 'schoolyr']
 
 
 def _process_absence_rows(rows):
-    """Insert absence records from absences.csv. Returns (added, skipped)."""
-    added = skipped = 0
+    """Insert absence records from absences.csv. Returns (added, updated, skipped).
+
+    An already-imported absence (same site/student/date/period) is not duplicated, but its
+    absence_type is updated when the new file supplies a different code — so a district can
+    re-send last month's file with codes added and have them applied."""
+    added = updated = skipped = 0
 
     _raise_if_row_errors(_row_missing_field_errors(rows, ABSENCES_REQUIRED), len(rows))
 
@@ -1657,9 +1757,11 @@ def _process_absence_rows(rows):
     # absence row in the district just to check for duplicates on upload.
     site_ids_in_file = {site_cache[_normalize_siteid(r['site_id'])] for r in rows if r.get('site_id')}
     existing = db.session.query(
-        Absence.site_id, Absence.ssid_hash, Absence.abs_date, Absence.bell_period
+        Absence.id, Absence.site_id, Absence.ssid_hash, Absence.abs_date, Absence.bell_period,
+        Absence.absence_type
     ).filter(Absence.site_id.in_(site_ids_in_file)).all()
-    existing_set = {(r.site_id, r.ssid_hash, r.abs_date, r.bell_period) for r in existing}
+    existing_map = {(r.site_id, r.ssid_hash, r.abs_date, r.bell_period): (r.id, r.absence_type) for r in existing}
+    type_updates = {}
 
     for row in rows:
         site_norm = _normalize_siteid(row.get('site_id', ''))
@@ -1678,9 +1780,16 @@ def _process_absence_rows(rows):
             skipped += 1
             continue
 
+        abs_type  = _parse_absence_type(row.get('absence_type'))
         dedup_key = (site_id, hash_ssid(ssid, current_app.config['BLIND_INDEX_KEY']), abs_date, period)
-        if dedup_key in existing_set:
-            skipped += 1
+        if dedup_key in existing_map:
+            existing_id, existing_type = existing_map[dedup_key]
+            if abs_type and abs_type != existing_type and existing_id is not None:
+                type_updates[existing_id] = abs_type
+                existing_map[dedup_key] = (existing_id, abs_type)
+                updated += 1
+            else:
+                skipped += 1
             continue
 
         db.session.add(Absence(
@@ -1691,11 +1800,15 @@ def _process_absence_rows(rows):
             abs_desc   = row.get('abs_desc', '').strip() or None,
             bell_period= period,
             school_yr  = schoolyr,
+            absence_type = abs_type,
         ))
-        existing_set.add(dedup_key)
+        existing_map[dedup_key] = (None, abs_type)
         added += 1
 
-    return added, skipped
+    if type_updates:
+        db.session.bulk_update_mappings(Absence, [{'id': i, 'absence_type': t} for i, t in type_updates.items()])
+
+    return added, updated, skipped
 
 
 def _process_incident_rows(rows):
@@ -1789,6 +1902,114 @@ def _process_incident_rows(rows):
 
 
 GRADES_REQUIRED = ['stu_id', 'site_id', 'section_id', 'term_code', 'course_yr']
+
+ASSESSMENTS_REQUIRED = ['stu_id', 'test', 'subject']
+
+# Smarter Balanced (CAASPP ELA/Math) Level 3 "Standard Met" minimum scale scores by grade.
+# Distance from Standard (DFS) = scale score - this cut, the measure the CA School Dashboard's
+# Academic indicator averages. Used only when assessments.csv doesn't supply its own `dfs`.
+_CAASPP_LEVEL3_CUTS = {
+    'ELA':  {'3': 2432, '4': 2473, '5': 2502, '6': 2531, '7': 2552, '8': 2567, '11': 2583},
+    'Math': {'3': 2436, '4': 2485, '5': 2528, '6': 2552, '7': 2567, '8': 2586, '11': 2628},
+}
+
+# How test/subject spellings in the file are normalized, so 'caaspp', 'SBAC' and 'CAASPP'
+# all land on one test and 'English Language Arts' and 'ELA' on one subject.
+_TEST_ALIASES = {'SBAC': 'CAASPP', 'SBA': 'CAASPP', 'CAASPP': 'CAASPP', 'CAST': 'CAST',
+                 'ELPAC': 'ELPAC', 'SUMMATIVE ELPAC': 'ELPAC', 'ELPAC SUMMATIVE': 'ELPAC'}
+_SUBJECT_ALIASES = {'ELA': 'ELA', 'ENGLISH': 'ELA', 'ENGLISH LANGUAGE ARTS': 'ELA', 'ELA/LITERACY': 'ELA',
+                    'MATH': 'Math', 'MATHEMATICS': 'Math', 'SCIENCE': 'Science',
+                    'OVERALL': 'Overall', 'ORAL': 'Oral', 'ORAL LANGUAGE': 'Oral',
+                    'WRITTEN': 'Written', 'WRITTEN LANGUAGE': 'Written'}
+
+# Performance level names per test (1-4), for display.
+_LEVEL_LABELS = {
+    'CAASPP': {1: 'Standard Not Met', 2: 'Standard Nearly Met', 3: 'Standard Met', 4: 'Standard Exceeded'},
+    'CAST':   {1: 'Standard Not Met', 2: 'Standard Nearly Met', 3: 'Standard Met'},
+    'ELPAC':  {1: 'Minimally Developed', 2: 'Somewhat Developed', 3: 'Moderately Developed', 4: 'Well Developed'},
+}
+_GENERIC_LEVEL_LABELS = {1: 'Level 1', 2: 'Level 2', 3: 'Level 3', 4: 'Level 4'}
+
+
+def _level_label(test_name, level):
+    return _LEVEL_LABELS.get(test_name, _GENERIC_LEVEL_LABELS).get(level, f'Level {level}' if level else '—')
+
+
+def _normalize_test_name(raw):
+    key = (raw or '').strip().upper()
+    return _TEST_ALIASES.get(key, key[:30])
+
+
+def _normalize_subject(raw):
+    key = (raw or '').strip()
+    return _SUBJECT_ALIASES.get(key.upper(), key[:50])
+
+
+def _caaspp_dfs(subject, grade, scale_score):
+    cut = _CAASPP_LEVEL3_CUTS.get(subject, {}).get((grade or '').lstrip('0'))
+    return round(scale_score - cut, 1) if cut is not None and scale_score is not None else None
+
+
+def _process_assessment_rows(rows):
+    """Insert or update test results from assessments.csv. Returns (added, updated, skipped).
+
+    Upsert key: (stu_id, schoolyr, test, subject, test_window). A row is skipped when it has
+    neither a scale_score nor a performance_level (1-4), or no school year can be determined.
+    `site_id` (CDS) and `grade` are optional — when absent they're taken from the student's
+    demographics record for that year."""
+    added = updated = skipped = 0
+    _raise_if_row_errors(_row_missing_field_errors(rows, ASSESSMENTS_REQUIRED), len(rows))
+
+    org = db.session.get(Organization, 1)
+    default_yr = org.current_school_year if org and org.current_school_year else None
+    site_cache = {_normalize_siteid(s.site_cds): s.id for s in Site.query.all() if s.site_cds}
+
+    stu_ids = {row['stu_id'].strip() for row in rows if row.get('stu_id')}
+    students = {(s.student_id, s.schoolyr): s for s in (
+        Student.query.with_entities(Student.student_id, Student.schoolyr, Student.site_id, Student.grade)
+        .filter(Student.student_id.in_(stu_ids)).all())}
+    existing = {(a.student_id, a.schoolyr, a.test_name, a.subject, a.test_window): a for a in
+                Assessment.query.filter(Assessment.student_id.in_(stu_ids)).all()}
+
+    for row in rows:
+        stu_id   = (row.get('stu_id') or '').strip()
+        schoolyr = (row.get('schoolyr') or '').strip() or default_yr
+        test     = _normalize_test_name(row.get('test'))
+        subject  = _normalize_subject(row.get('subject'))
+        window   = (row.get('test_window') or '').strip()[:20]
+        score    = _parse_float(row.get('scale_score'))
+        try:
+            level = int(float(row.get('performance_level'))) if (row.get('performance_level') or '').strip() else None
+        except ValueError:
+            level = None
+        if level is not None and not 1 <= level <= 4:
+            level = None
+        if not stu_id or not schoolyr or not test or not subject or (score is None and level is None):
+            skipped += 1
+            continue
+
+        stu      = students.get((stu_id, schoolyr))
+        grade    = (row.get('grade') or '').strip() or (stu.grade if stu else None)
+        site_raw = _normalize_siteid(row.get('site_id', '')) if row.get('site_id') else ''
+        site_id  = site_cache.get(site_raw) or (stu.site_id if stu else None)
+        dfs      = _parse_float(row.get('dfs'))
+        if dfs is None and test == 'CAASPP':
+            dfs = _caaspp_dfs(subject, grade, score)
+
+        values = dict(site_id=site_id, grade=grade, scale_score=score, performance_level=level,
+                      dfs=dfs, test_date=_parse_date(row.get('test_date')))
+        key = (stu_id, schoolyr, test, subject, window)
+        if key in existing:
+            for attr, val in values.items():
+                setattr(existing[key], attr, val)
+            updated += 1
+        else:
+            obj = Assessment(student_id=stu_id, schoolyr=schoolyr, test_name=test,
+                             subject=subject, test_window=window, **values)
+            db.session.add(obj)
+            existing[key] = obj
+            added += 1
+    return added, updated, skipped
 
 _GRADE_TERM_TYPE = {'S': 'Semester', 'Q': 'Quarter', 'T': 'Trimester', 'M': 'Marking Period', 'Y': 'Full Year'}
 
@@ -1993,6 +2214,7 @@ def bulk_upload_users():
         if n == 'behavioral_incidents.csv':               return 3
         if n in ('courses.csv', 'master_schedule.csv'):   return 4
         if n == 'grades.csv':                             return 5
+        if n == 'assessments.csv':                        return 5
         if n in ('students_schedule.csv', 'parents.csv'): return 5
         return 6
     files.sort(key=_sort_key)
@@ -2008,6 +2230,7 @@ def bulk_upload_users():
         is_absences          = filename.lower() == 'absences.csv'
         is_incidents          = filename.lower() == 'behavioral_incidents.csv'
         is_grades             = filename.lower() == 'grades.csv'
+        is_assessments        = filename.lower() == 'assessments.csv'
         is_courses           = filename.lower() == 'courses.csv'
         is_master_schedule   = filename.lower() == 'master_schedule.csv'
         is_student_schedule  = filename.lower() == 'students_schedule.csv'
@@ -2020,6 +2243,7 @@ def bulk_upload_users():
             '[Absences] ' if is_absences else
             '[Incidents] ' if is_incidents else
             '[Grades] ' if is_grades else
+            '[Assessments] ' if is_assessments else
             '[Courses] ' if is_courses else
             '[Master Schedule] ' if is_master_schedule else
             '[Student Schedule] ' if is_student_schedule else
@@ -2029,12 +2253,12 @@ def bulk_upload_users():
 
         try:
             if not (is_sites or is_demographics or is_staff or is_absences or is_incidents or is_grades
-                    or is_courses or is_master_schedule or is_student_schedule or is_parents or is_users):
+                    or is_assessments or is_courses or is_master_schedule or is_student_schedule or is_parents or is_users):
                 raise ValueError(
                     f"'{filename}' is not a supported upload type. "
                     "Supported files: sites.csv, demographics.csv, staff.csv, absences.csv, "
                     "behavioral_incidents.csv, courses.csv, master_schedule.csv, students_schedule.csv, "
-                    "parents.csv, grades.csv, users.csv."
+                    "parents.csv, grades.csv, assessments.csv, users.csv."
                 )
 
             raw = file.stream.read()
@@ -2075,18 +2299,20 @@ def bulk_upload_users():
                     msg += f' {skipped} skipped.'
                 flash_messages.append(msg)
             elif is_absences:
-                added, skipped = _process_absence_rows(rows)
+                added, updated, skipped = _process_absence_rows(rows)
                 db.session.commit()
                 db.session.add(BulkUploadLog(
                     filename=f'[Absences] {filename}',
                     uploaded_by_id=current_user.id,
                     total_records=total,
                     users_added=added,
-                    users_updated=0,
+                    users_updated=updated,
                     status='success'
                 ))
                 db.session.commit()
                 msg = f'Absences: {added} added.'
+                if updated:
+                    msg += f' {updated} existing absence(s) had their absence type updated.'
                 if skipped:
                     msg += f' {skipped} skipped (duplicates or missing date).'
                 flash_messages.append(msg)
@@ -2211,6 +2437,22 @@ def bulk_upload_users():
                 msg = f'Grades: {added} added, {updated} updated.'
                 if skipped:
                     msg += f' {skipped} skipped (unknown site or missing student ID).'
+                flash_messages.append(msg)
+            elif is_assessments:
+                added, updated, skipped = _process_assessment_rows(rows)
+                db.session.commit()
+                db.session.add(BulkUploadLog(
+                    filename=f'[Assessments] {filename}',
+                    uploaded_by_id=current_user.id,
+                    total_records=total,
+                    users_added=added,
+                    users_updated=updated,
+                    status='success'
+                ))
+                db.session.commit()
+                msg = f'Assessments: {added} added, {updated} updated.'
+                if skipped:
+                    msg += f' {skipped} skipped (no score/level, or no school year).'
                 flash_messages.append(msg)
             else:
                 # Build site lookup cache and validate all rows, collecting every problem row
@@ -2468,6 +2710,7 @@ def ftp_bulk_upload_users():
     master_schedule_path     = f'{ftp_dir}/master_schedule.csv'
     students_schedule_path   = f'{ftp_dir}/students_schedule.csv'
     parents_path             = f'{ftp_dir}/parents.csv'
+    assessments_path         = f'{ftp_dir}/assessments.csv'
 
     users_added = users_updated = users_deactivated = total_records = 0
     sites_added = sites_updated = sites_total = 0
@@ -2478,6 +2721,7 @@ def ftp_bulk_upload_users():
     sched_enrolled = sched_dropped = sched_total = 0
     sched_skip_detail = None
     parents_added = parents_updated = parents_total = 0
+    assess_added = assess_updated = assess_total = 0
     parents_skip_detail = None
     grad_recompute_needed = False
 
@@ -2693,6 +2937,31 @@ def ftp_bulk_upload_users():
         except ftplib.error_perm:
             pass  # parents.csv not found on server — skip silently
 
+        # --- Download and process assessments.csv (optional) ---
+        assess_buf = io.BytesIO()
+        try:
+            ftp.retrbinary(f'RETR {assessments_path}', assess_buf.write)
+            _assess_raw = assess_buf.getvalue()
+            try:
+                _assess_text = _assess_raw.decode('utf-8-sig')
+            except UnicodeDecodeError:
+                _assess_text = _assess_raw.decode('latin-1')
+            assess_rows = list(csv.DictReader(_assess_text.splitlines()))
+            assess_total = len(assess_rows)
+            assess_added, assess_updated, _assess_skipped = _process_assessment_rows(assess_rows)
+            db.session.commit()
+            db.session.add(BulkUploadLog(
+                filename='[FTP Assessments] assessments.csv',
+                uploaded_by_id=current_user.id,
+                total_records=assess_total,
+                users_added=assess_added,
+                users_updated=assess_updated,
+                status='success'
+            ))
+            db.session.commit()
+        except ftplib.error_perm:
+            pass  # assessments.csv not found on server — skip silently
+
         # --- Download and process users.csv ---
         users_found = True
         try:
@@ -2802,6 +3071,8 @@ def ftp_bulk_upload_users():
             if parents_skip_detail:
                 parents_msg += ' ' + parents_skip_detail
             msg += parents_msg
+        if assess_total:
+            msg += f' Assessments: {assess_added} added, {assess_updated} updated.'
         flash(msg, 'success')
 
     except (ftplib.Error, OSError, EOFError, UnicodeDecodeError, ValueError) as e:
@@ -3390,6 +3661,7 @@ def students():
         query = query.filter(Student.gender.in_(gender_filters))
     if schoolyr_filter:
         query = query.filter(Student.schoolyr == schoolyr_filter)
+    query = _scope_students(query)
 
     subgroup_label = ' + '.join(_SUBGROUP_LABELS[sg] for sg in subgroups if sg in _SUBGROUP_LABELS)
     if english_status:
@@ -3473,6 +3745,7 @@ def students_export_csv():
         query = query.filter(Student.english_status == english_status)
     if schoolyr_filter:
         query = query.filter(Student.schoolyr == schoolyr_filter)
+    query = _scope_students(query)
 
     _eth = {'100':'Native American','200':'Asian','300':'Pacific Islander','400':'Filipino',
             '500':'Hispanic/Latino','600':'African American','700':'White','900':'Two or More Races'}
@@ -3525,29 +3798,11 @@ def add_student():
     return redirect(url_for('routes.students'))
 
 
-@routes_blueprint.route('/student/<int:student_id>', methods=['GET'])
-@login_required
-def student_details(student_id):
-    student = Student.query.get_or_404(student_id)
-
-    # Student rows are per school year (unique on (student_id, schoolyr)), so the
-    # numeric PK in the URL pins this page to one specific year's snapshot. If the
-    # global School Year filter has since moved to a different year, transparently
-    # follow it to that same student's row for the active year, when one exists —
-    # otherwise the page would silently ignore the filter like every other route
-    # does NOT (see "Student records are per school year" in CLAUDE.md).
-    schoolyr_filter = session.get('active_schoolyr', '')
-    if schoolyr_filter and student.schoolyr != schoolyr_filter:
-        sibling = Student.query.filter(
-            Student.student_id == student.student_id,
-            Student.schoolyr == schoolyr_filter,
-        ).first()
-        if sibling:
-            student = sibling
-        else:
-            flash(f'No {schoolyr_filter} record exists for this student — showing {student.schoolyr}.', 'warning')
-
-    require_site_access(student.site_id)
+def _student_record_context(student):
+    """Everything the student detail page and the printable profile show about one student:
+    absences, incidents, grades, interventions, schedule dates, graduation credits, test
+    results and Early Warning risk history. Caller must already have run
+    require_student_access(student)."""
     student_absences = (Absence.query
                                .filter(Absence.ssid_hash == student.ssid_hash)
                                .order_by(Absence.school_yr.desc(), Absence.abs_date.desc())
@@ -3633,18 +3888,102 @@ def student_details(student_id):
             'in_progress': round(tot_prog, 2), 'remaining': round(tot_rem, 2),
         }
 
-    return render_template('student_details.html', student=student,
-                           student_absences=student_absences,
-                           student_incidents=student_incidents,
-                           student_interventions=student_interventions,
-                           active_intervention_count=active_intervention_count,
-                           student_grade_records=student_grade_records,
-                           grade_course_names=grade_course_names,
-                           course_dates=course_dates,
-                           show_graduation_tab=show_graduation_tab,
-                           grad_subject_rows=grad_subject_rows,
-                           grad_totals=grad_totals,
-                           current_page_name=f'{student.first_name} {student.last_name}')
+    student_assessments = (Assessment.query
+                           .filter(Assessment.student_id == student.student_id)
+                           .order_by(Assessment.schoolyr.desc(), Assessment.test_name,
+                                     Assessment.subject, Assessment.test_window)
+                           .all())
+    risk_snapshots = (RiskSnapshot.query
+                      .filter(RiskSnapshot.student_id == student.student_id)
+                      .order_by(RiskSnapshot.snapshot_date)
+                      .all())
+    unexcused_count = len({a.abs_date for a in student_absences
+                           if a.school_yr == student.schoolyr and a.absence_type in ('U', 'T')})
+
+    return dict(student=student,
+                student_absences=student_absences,
+                student_incidents=student_incidents,
+                student_interventions=student_interventions,
+                active_intervention_count=active_intervention_count,
+                student_grade_records=student_grade_records,
+                grade_course_names=grade_course_names,
+                course_dates=course_dates,
+                show_graduation_tab=show_graduation_tab,
+                grad_subject_rows=grad_subject_rows,
+                grad_totals=grad_totals,
+                student_assessments=student_assessments,
+                risk_snapshots=risk_snapshots,
+                unexcused_count=unexcused_count,
+                level_label=_level_label)
+
+
+def _student_for_active_year(student_id):
+    """Load a student by PK, then follow the global School Year filter to that student's
+    row for the active year when one exists (student rows are per school year)."""
+    student = Student.query.get_or_404(student_id)
+
+    # Student rows are per school year (unique on (student_id, schoolyr)), so the
+    # numeric PK in the URL pins this page to one specific year's snapshot. If the
+    # global School Year filter has since moved to a different year, transparently
+    # follow it to that same student's row for the active year, when one exists —
+    # otherwise the page would silently ignore the filter like every other route
+    # does NOT (see "Student records are per school year" in CLAUDE.md).
+    schoolyr_filter = session.get('active_schoolyr', '')
+    if schoolyr_filter and student.schoolyr != schoolyr_filter:
+        sibling = Student.query.filter(
+            Student.student_id == student.student_id,
+            Student.schoolyr == schoolyr_filter,
+        ).first()
+        if sibling:
+            student = sibling
+        else:
+            flash(f'No {schoolyr_filter} record exists for this student — showing {student.schoolyr}.', 'warning')
+
+    return student
+
+
+@routes_blueprint.route('/student/<int:student_id>', methods=['GET'])
+@login_required
+def student_details(student_id):
+    student = _student_for_active_year(student_id)
+    require_student_access(student)
+    return render_template('student_details.html',
+                           current_page_name=f'{student.first_name} {student.last_name}',
+                           **_student_record_context(student))
+
+
+@routes_blueprint.route('/student/<int:student_id>/profile', methods=['GET'])
+@login_required
+def student_profile(student_id):
+    """One-page printable student profile for SST/IEP/504 meetings and parent conferences.
+    Logged to AuditLog: it puts a student's whole education record on paper."""
+    student = _student_for_active_year(student_id)
+    require_student_access(student)
+    ctx = _student_record_context(student)
+
+    ews = _compute_ews_rows(student.schoolyr, [student]) if student.schoolyr else []
+    ctx['ews'] = ews[0] if ews else None
+    ctx['year_absences'] = [a for a in ctx['student_absences'] if a.school_yr == student.schoolyr]
+    ctx['year_incidents'] = [i for i in ctx['student_incidents'] if i.schoolyr == student.schoolyr]
+    ctx['year_grades'] = [gr for gr in ctx['student_grade_records'] if gr.grades_courseyr == student.schoolyr]
+    ctx['latest_assessments'] = [a for a in ctx['student_assessments']
+                                 if a.schoolyr == (ctx['student_assessments'][0].schoolyr
+                                                   if ctx['student_assessments'] else None)]
+    ctx['printed_at'] = datetime.now()
+    ctx['ethnicity_label'] = _EQUITY_ETHNICITY_MAP.get(student.ethnicity or '', student.ethnicity)
+    ctx['org'] = db.session.get(Organization, 1)
+
+    db.session.add(AuditLog(
+        user_id=current_user.id,
+        action='student_profile_view',
+        detail=f'student_id={student.student_id}; schoolyr={student.schoolyr}',
+        record_count=1,
+        ip_address=request.remote_addr,
+    ))
+    db.session.commit()
+
+    return render_template('student_profile.html',
+                           current_page_name=f'Profile: {student.first_name} {student.last_name}', **ctx)
 
 
 # =============================================================================
@@ -3680,6 +4019,7 @@ def student_grades():
             ))
         if site_filter:
             query = query.filter(Student.site_id == site_filter)
+        query = _scope_students(query)
         if term_filter:
             query = query.filter(Grade.grades_term == term_filter)
         if grade_filter:
@@ -4017,6 +4357,202 @@ def enrollment():
 # EARLY WARNING SYSTEM
 # =============================================================================
 
+# ---------------------------------------------------------------------------------------------
+# Early Warning scoring — shared by the dashboard, the weekly RiskSnapshot job, and the
+# printable student profile, so all three always agree on a student's score.
+# ---------------------------------------------------------------------------------------------
+_EWS_ABS_THRESHOLD     = 10
+_EWS_INC_THRESHOLD     = 3
+_EWS_CHRONIC_THRESHOLD = 18
+_EWS_F_CAP             = 3     # 3+ F's in the year scores as maximally severe on the academic component
+# Composite risk score (0-100): each component is scaled 0-100 against a "severe" cap, then
+# combined with fixed weights — attendance and academics matter twice as much as a single
+# behavior incident count, since those two are stronger predictors of not graduating on time.
+_EWS_RISK_WEIGHTS = {'attendance': 0.4, 'academic': 0.4, 'behavior': 0.2}
+# Academic component floor for a student whose most recent CAASPP ELA or Math result is
+# Level 1 (Standard Not Met). Deliberately half-weight: on its own it adds 20 points (still
+# "On Track"), so test scores raise a student who is also struggling on grades/attendance
+# without flooding Medium risk with every Level 1 scorer.
+_EWS_CAASPP_NOT_MET_SCORE = 50
+
+
+def _ews_scale(value, cap):
+    return round(max(0.0, min(100.0, value / cap * 100)), 1) if cap > 0 else 0.0
+
+
+def _ews_bucket(risk_score):
+    if risk_score >= 67:
+        return 'high'
+    if risk_score >= 34:
+        return 'medium'
+    return 'on_track'
+
+
+def _prev_schoolyr(yr):
+    """'2025-2026' -> '2024-2025'. Returns None if yr isn't in that format."""
+    try:
+        start, end = yr.split('-')
+        return f'{int(start) - 1}-{int(end) - 1}'
+    except (ValueError, AttributeError):
+        return None
+
+
+def _latest_caaspp_levels(schoolyr):
+    """{student_id: {'ELA': level, 'Math': level}} using each student's most recent CAASPP
+    result from this school year or the one before (spring scores arrive over the summer,
+    so during most of a school year the newest available result is last year's)."""
+    years = [y for y in (schoolyr, _prev_schoolyr(schoolyr)) if y]
+    rows = (Assessment.query
+            .with_entities(Assessment.student_id, Assessment.schoolyr, Assessment.subject,
+                           Assessment.performance_level)
+            .filter(Assessment.test_name == 'CAASPP', Assessment.subject.in_(['ELA', 'Math']),
+                    Assessment.schoolyr.in_(years), Assessment.performance_level.isnot(None))
+            .all())
+    best = {}
+    for r in rows:
+        key = (r.student_id, r.subject)
+        if key not in best or r.schoolyr > best[key][0]:
+            best[key] = (r.schoolyr, r.performance_level)
+    levels = defaultdict(dict)
+    for (stu, subject), (_, level) in best.items():
+        levels[stu][subject] = level
+    return levels
+
+
+def _compute_ews_rows(schoolyr, students):
+    """Score `students` (Student rows for `schoolyr`) and return one dict per student."""
+    if not students:
+        return []
+    # Absence is keyed by ssid_hash (the blind index); Incident.sisid stays a plain column.
+    # Scoring a handful of students (the printable profile) narrows each query to just them;
+    # a whole school's worth is cheaper as one grouped pass over the year than a huge IN list.
+    narrow = len(students) <= 200
+    abs_q = db.session.query(Absence.ssid_hash, func.count(Absence.id)).filter(Absence.school_yr == schoolyr)
+    inc_q = db.session.query(Incident.sisid, func.count(Incident.id)).filter(Incident.schoolyr == schoolyr)
+    grd_q = (db.session.query(Grade.grades_stuid, func.count(Grade.id))
+             .filter(Grade.grades_courseyr == schoolyr, Grade.grades_grade == 'F'))
+    if narrow:
+        abs_q = abs_q.filter(Absence.ssid_hash.in_([s.ssid_hash for s in students if s.ssid_hash]))
+        inc_q = inc_q.filter(Incident.sisid.in_([s.ssid for s in students if s.ssid]))
+        grd_q = grd_q.filter(Grade.grades_stuid.in_([s.student_id for s in students]))
+    abs_counts = dict(abs_q.group_by(Absence.ssid_hash).all())
+    inc_counts = dict(inc_q.group_by(Incident.sisid).all())
+    f_counts   = dict(grd_q.group_by(Grade.grades_stuid).all())
+    caaspp = _latest_caaspp_levels(schoolyr)
+    active_iv_counts = dict(
+        db.session.query(Intervention.student_id, func.count(Intervention.id))
+        .filter(Intervention.student_id.in_([s.id for s in students]), Intervention.status == 'Active')
+        .group_by(Intervention.student_id).all()
+    )
+    site_names = {s.id: s.site_name for s in Site.query.with_entities(Site.id, Site.site_name).all()}
+
+    rows = []
+    for s in students:
+        absences  = abs_counts.get(s.ssid_hash or '', 0)
+        incidents = inc_counts.get(s.ssid or '', 0)
+        f_count   = f_counts.get(s.student_id, 0)
+        levels    = caaspp.get(s.student_id, {})
+        caaspp_not_met = any(lvl == 1 for lvl in levels.values())
+
+        att_score = _ews_scale(absences,  _EWS_ABS_THRESHOLD * 1.5)
+        beh_score = _ews_scale(incidents, _EWS_INC_THRESHOLD * 1.5)
+        acd_score = max(_ews_scale(f_count, _EWS_F_CAP),
+                        _EWS_CAASPP_NOT_MET_SCORE if caaspp_not_met else 0.0)
+        risk_score = round(
+            att_score * _EWS_RISK_WEIGHTS['attendance'] +
+            acd_score * _EWS_RISK_WEIGHTS['academic'] +
+            beh_score * _EWS_RISK_WEIGHTS['behavior'], 1
+        )
+        rows.append({
+            'student':   s,
+            'site_name': site_names.get(s.site_id, ''),
+            'absences':  absences,
+            'incidents': incidents,
+            'f_count':   f_count,
+            'has_f':     f_count > 0,
+            'caaspp':    levels,
+            'att_flag':  absences  >= _EWS_ABS_THRESHOLD,
+            'beh_flag':  incidents >= _EWS_INC_THRESHOLD,
+            'grd_flag':  f_count > 0 or caaspp_not_met,
+            'att_score': att_score,
+            'acd_score': acd_score,
+            'beh_score': beh_score,
+            'risk':      _ews_bucket(risk_score),
+            'risk_score': risk_score,
+            'open_interventions': active_iv_counts.get(s.id, 0),
+        })
+    return rows
+
+
+def _active_students_query(schoolyr, today=None):
+    today = today or datetime.now().date()
+    return Student.query.filter(
+        db.or_(Student.enter_date.is_(None), Student.enter_date <= today),
+        db.or_(Student.exit_date.is_(None),  Student.exit_date  >= today),
+        Student.schoolyr == schoolyr,
+    )
+
+
+def _snapshot_schoolyr():
+    """School year the weekly snapshot job scores: the Organization's configured current
+    year, else the newest year with student records."""
+    org = db.session.get(Organization, 1)
+    if org and org.current_school_year:
+        return org.current_school_year
+    row = (db.session.query(Student.schoolyr)
+           .filter(Student.schoolyr.isnot(None), Student.schoolyr != '')
+           .order_by(Student.schoolyr.desc()).first())
+    return row[0] if row else _default_schoolyr()
+
+
+def _take_risk_snapshot(schoolyr=None, snapshot_date=None):
+    """Save today's Early Warning score for every active student district-wide. Re-running
+    on the same day replaces that day's rows, so it's safe to run more than once (e.g. the
+    button after the weekly job, or several gunicorn workers firing the same cron job).
+    Returns the number of students saved."""
+    from datetime import date as _date
+    from sqlalchemy.exc import IntegrityError
+    schoolyr = schoolyr or _snapshot_schoolyr()
+    snapshot_date = snapshot_date or _date.today()
+    rows = _compute_ews_rows(schoolyr, _active_students_query(schoolyr).all())
+    try:
+        RiskSnapshot.query.filter_by(schoolyr=schoolyr, snapshot_date=snapshot_date).delete()
+        db.session.bulk_save_objects([
+            RiskSnapshot(
+                student_id=r['student'].student_id, schoolyr=schoolyr,
+                site_id=r['student'].site_id, snapshot_date=snapshot_date,
+                risk_score=r['risk_score'], attendance_score=r['att_score'],
+                academic_score=r['acd_score'], behavior_score=r['beh_score'],
+                absences=r['absences'], incidents=r['incidents'], f_count=r['f_count'],
+            ) for r in rows
+        ])
+        db.session.commit()
+    except IntegrityError:
+        # Another worker wrote the same day's snapshot at the same moment — theirs stands.
+        db.session.rollback()
+        return 0
+    return len(rows)
+
+
+def _risk_baseline(schoolyr, days_back=7):
+    """(baseline_date, {student_id: risk_score}) from the newest snapshot at least
+    `days_back` days old, or (None, {}) if there isn't one yet."""
+    from datetime import date as _date, timedelta
+    cutoff = _date.today() - timedelta(days=days_back)
+    base_date = (db.session.query(func.max(RiskSnapshot.snapshot_date))
+                 .filter(RiskSnapshot.schoolyr == schoolyr, RiskSnapshot.snapshot_date <= cutoff)
+                 .scalar())
+    if not base_date:
+        return None, {}
+    scores = dict(db.session.query(RiskSnapshot.student_id, RiskSnapshot.risk_score)
+                  .filter(RiskSnapshot.schoolyr == schoolyr, RiskSnapshot.snapshot_date == base_date)
+                  .all())
+    return base_date, scores
+
+
+_EWS_RISING_POINTS = 10  # "Rising risk" filter: score up at least this much since the baseline
+
+
 @routes_blueprint.route('/early-warning')
 @login_required
 def early_warning():
@@ -4024,115 +4560,36 @@ def early_warning():
     site_filter  = session.get('active_site_filter', '')
     risk_filter  = request.args.get('risk_filter',  '').strip()
     grade_filter = request.args.get('grade_filter', '').strip()
-    today        = datetime.now().date()
     page, per_page, _ = _page_args()
 
-    # Base student query — active students only
-    sq = Student.query.filter(
-        db.or_(Student.enter_date.is_(None), Student.enter_date <= today),
-        db.or_(Student.exit_date.is_(None),  Student.exit_date  >= today),
-        Student.schoolyr == schoolyr,
-    )
+    sq = _active_students_query(schoolyr)
     if site_filter:
         sq = sq.filter(Student.site_id == site_filter)
     if grade_filter:
         sq = sq.filter(Student.grade == grade_filter)
-    students = sq.all()
+    sq = _scope_students(sq)
+    ews_rows = _compute_ews_rows(schoolyr, sq.all())
 
-    # Pre-aggregate absences and incidents by SSID. Absence is keyed by ssid_hash (the
-    # blind index — see Student.ssid_hash) since Absence.ssid is encrypted and non-FK;
-    # Incident.sisid stays a plain column, so inc_counts is keyed by plaintext as before.
-    abs_counts = dict(
-        db.session.query(Absence.ssid_hash, func.count(Absence.id))
-        .filter(Absence.school_yr == schoolyr)
-        .group_by(Absence.ssid_hash).all()
-    )
-    inc_counts = dict(
-        db.session.query(Incident.sisid, func.count(Incident.id))
-        .filter(Incident.schoolyr == schoolyr)
-        .group_by(Incident.sisid).all()
-    )
-    # F-grade count by student_id (not just a yes/no flag — feeds the composite score below)
-    f_counts = dict(
-        db.session.query(Grade.grades_stuid, func.count(Grade.id))
-        .filter(Grade.grades_courseyr == schoolyr, Grade.grades_grade == 'F')
-        .group_by(Grade.grades_stuid).all()
-    )
-    # Active (open) interventions already in place for these students — so staff can see who's
-    # already being supported instead of re-flagging the same student from scratch.
-    active_iv_counts = dict(
-        db.session.query(Intervention.student_id, func.count(Intervention.id))
-        .filter(Intervention.student_id.in_([s.id for s in students]), Intervention.status == 'Active')
-        .group_by(Intervention.student_id).all()
-    ) if students else {}
+    # Trend: change since the newest weekly snapshot at least 7 days old.
+    baseline_date, baseline_scores = _risk_baseline(schoolyr)
+    for r in ews_rows:
+        base = baseline_scores.get(r['student'].student_id)
+        r['trend'] = round(r['risk_score'] - base, 1) if base is not None else None
 
-    # Build EWS rows
-    _ABS_THRESHOLD     = 10
-    _INC_THRESHOLD     = 3
-    _CHRONIC_THRESHOLD = 18
-    _F_CAP             = 3     # 3+ F's in the year scores as maximally severe on the academic component
-
-    # Composite risk score (0-100): each component is scaled 0-100 against a "severe" cap, then
-    # combined with fixed weights — attendance and academics matter twice as much as a single
-    # behavior incident count, since those two are stronger predictors of not graduating on time.
-    # This replaces the old "count how many of 3 boolean flags are tripped" bucketing, which
-    # couldn't distinguish a student with 10 absences from one with 40.
-    _RISK_WEIGHTS = {'attendance': 0.4, 'academic': 0.4, 'behavior': 0.2}
-
-    def _scale(value, cap):
-        return round(max(0.0, min(100.0, value / cap * 100)), 1) if cap > 0 else 0.0
-
-    ews_rows = []
-    for s in students:
-        absences  = abs_counts.get(s.ssid_hash or '', 0)
-        incidents = inc_counts.get(s.ssid or '', 0)
-        f_count   = f_counts.get(s.student_id, 0)
-        has_f     = f_count > 0
-
-        att_flag  = absences  >= _ABS_THRESHOLD
-        beh_flag  = incidents >= _INC_THRESHOLD
-        grd_flag  = has_f
-
-        att_score = _scale(absences,  _ABS_THRESHOLD * 1.5)
-        beh_score = _scale(incidents, _INC_THRESHOLD * 1.5)
-        acd_score = _scale(f_count,   _F_CAP)
-        risk_score = round(
-            att_score * _RISK_WEIGHTS['attendance'] +
-            acd_score * _RISK_WEIGHTS['academic'] +
-            beh_score * _RISK_WEIGHTS['behavior'], 1
-        )
-
-        if risk_score >= 67:
-            risk = 'high'
-        elif risk_score >= 34:
-            risk = 'medium'
-        else:
-            risk = 'on_track'
-
-        site_obj = db.session.get(Site, s.site_id)
-        ews_rows.append({
-            'student':   s,
-            'site_name': site_obj.site_name if site_obj else '',
-            'absences':  absences,
-            'incidents': incidents,
-            'f_count':   f_count,
-            'has_f':     has_f,
-            'att_flag':  att_flag,
-            'beh_flag':  beh_flag,
-            'grd_flag':  grd_flag,
-            'risk':      risk,
-            'risk_score': risk_score,
-            'open_interventions': active_iv_counts.get(s.id, 0),
-        })
-
-    chronic_count = sum(1 for r in ews_rows if r['absences'] >= _CHRONIC_THRESHOLD)
+    chronic_count = sum(1 for r in ews_rows if r['absences'] >= _EWS_CHRONIC_THRESHOLD)
+    rising_count  = sum(1 for r in ews_rows if r['trend'] is not None and r['trend'] >= _EWS_RISING_POINTS)
 
     if risk_filter == 'chronic':
-        ews_rows = [r for r in ews_rows if r['absences'] >= _CHRONIC_THRESHOLD]
+        ews_rows = [r for r in ews_rows if r['absences'] >= _EWS_CHRONIC_THRESHOLD]
+    elif risk_filter == 'rising':
+        ews_rows = [r for r in ews_rows if r['trend'] is not None and r['trend'] >= _EWS_RISING_POINTS]
     elif risk_filter:
         ews_rows = [r for r in ews_rows if r['risk'] == risk_filter]
 
-    ews_rows.sort(key=lambda r: (-r['risk_score'], r['student'].last_name))
+    if risk_filter == 'rising':
+        ews_rows.sort(key=lambda r: (-r['trend'], r['student'].last_name))
+    else:
+        ews_rows.sort(key=lambda r: (-r['risk_score'], r['student'].last_name))
 
     high_count     = sum(1 for r in ews_rows if r['risk'] == 'high')
     medium_count   = sum(1 for r in ews_rows if r['risk'] == 'medium')
@@ -4143,11 +4600,16 @@ def early_warning():
     ews_page   = ews_rows[offset: offset + per_page]
     pagination = Pagination(page=page, per_page=per_page, total=total, css_framework='bootstrap5')
 
+    last_snapshot = (db.session.query(func.max(RiskSnapshot.snapshot_date))
+                     .filter(RiskSnapshot.schoolyr == schoolyr).scalar())
+
     return render_template('early_warning.html',
         ews_rows=ews_page,
         high_count=high_count,
         medium_count=medium_count,
         chronic_count=chronic_count,
+        rising_count=rising_count,
+        rising_points=_EWS_RISING_POINTS,
         on_track_count=on_track_count,
         total=total,
         per_page=per_page,
@@ -4155,8 +4617,24 @@ def early_warning():
         risk_filter=risk_filter,
         grade_filter=grade_filter,
         grades=_GRADE_LIST,
+        baseline_date=baseline_date,
+        last_snapshot=last_snapshot,
         current_page_name='Early Warning System',
     )
+
+
+@routes_blueprint.route('/early-warning/snapshot', methods=['POST'])
+@login_required
+def take_risk_snapshot():
+    """Save today's risk scores now, instead of waiting for the weekly job."""
+    if not current_user.has_all_site_access:
+        abort(403)
+    n = _take_risk_snapshot()
+    if n:
+        flash(f'Saved today\'s risk scores for {n} students. Trends compare against snapshots at least a week old.', 'success')
+    else:
+        flash('No snapshot was saved (no active students, or one was being saved at the same moment).', 'info')
+    return redirect(url_for('routes.early_warning'))
 
 
 # =============================================================================
@@ -4192,6 +4670,7 @@ def interventions():
         query = query.filter(Intervention.status == status_filter)
     if site_filter:
         query = query.filter(Student.site_id == site_filter)
+    query = _scope_students(query)
 
     total = query.count()
     rows = (query.order_by((Intervention.status == 'Active').desc(), Intervention.start_date.desc())
@@ -4201,6 +4680,10 @@ def interventions():
     active_q = Intervention.query.filter(Intervention.status == 'Active')
     if site_filter:
         active_q = active_q.join(Student, Intervention.student_id == Student.id).filter(Student.site_id == site_filter)
+    if _teacher_student_ids() is not None:
+        if not site_filter:
+            active_q = active_q.join(Student, Intervention.student_id == Student.id)
+        active_q = _scope_students(active_q)
     active_count = active_q.count()
 
     return render_template('interventions.html',
@@ -4215,7 +4698,7 @@ def interventions():
 @login_required
 def add_intervention(student_id):
     student = Student.query.get_or_404(student_id)
-    require_site_access(student.site_id)
+    require_student_access(student)
     form = InterventionForm()
     if form.validate_on_submit():
         db.session.add(Intervention(
@@ -4240,7 +4723,7 @@ def add_intervention(student_id):
 @login_required
 def edit_intervention(intervention_id):
     intervention = Intervention.query.get_or_404(intervention_id)
-    require_site_access(intervention.student.site_id)
+    require_student_access(intervention.student)
     form = InterventionForm(obj=intervention)
     if form.validate_on_submit():
         intervention.tier        = form.tier.data
@@ -4261,7 +4744,7 @@ def edit_intervention(intervention_id):
 @login_required
 def delete_intervention(intervention_id):
     intervention = Intervention.query.get_or_404(intervention_id)
-    require_site_access(intervention.student.site_id)
+    require_student_access(intervention.student)
     student_id = intervention.student_id
     db.session.delete(intervention)
     db.session.commit()
@@ -4330,6 +4813,32 @@ def _grad_credits_for(req_row, track):
     if track == 'continuation' and req_row.credits_required_continuation is not None:
         return float(req_row.credits_required_continuation)
     return float(req_row.credits_required or 0)
+
+
+def _grad_status_by_student(students):
+    """{student_id: Graduated/On Track/Behind/Credit Deficient} for `students` (rows with
+    student_id, grade, site_id), classified exactly as the Graduation Status dashboard does:
+    per-subject, grade-paced, track-aware, from the StudentSubjectCredits cache."""
+    from collections import defaultdict
+    requirements = _load_grad_requirements()
+    if not students or not requirements:
+        return {}
+    site_track = {s.id: s.grad_track for s in Site.query.with_entities(Site.id, Site.grad_track).all()}
+    completed = defaultdict(lambda: defaultdict(float))
+    for stuid, subject, credits in (StudentSubjectCredits.query
+            .filter(StudentSubjectCredits.student_id.in_({s.student_id for s in students}))
+            .with_entities(StudentSubjectCredits.student_id, StudentSubjectCredits.subject_name,
+                           StudentSubjectCredits.credits).all()):
+        completed[stuid][subject] += float(credits or 0)
+    out = {}
+    for s in students:
+        track = site_track.get(s.site_id) or 'standard'
+        out[s.student_id] = _grad_classify([{
+            'required':  _grad_credits_for(r, track),
+            'completed': completed[s.student_id].get(r.subject_name, 0.0),
+            'expected':  _grad_credits_for(r, track) * _grad_expected_fraction(s.grade, r.start_grade, r.end_grade),
+        } for r in requirements])
+    return out
 
 
 def _grad_subject_for_course(department, course_name, requirements):
@@ -4621,6 +5130,8 @@ def graduation_status():
     for r in rows:
         status_counts[r['status']] += 1
 
+    # Charts/totals above stay site-wide; the student table is limited to a Teacher's own students.
+    rows = [r for r in rows if _student_visible(r['student'])]
     if status_filter:
         rows = [r for r in rows if r['status'] == status_filter]
 
@@ -5461,21 +5972,19 @@ _EQUITY_ETHNICITY_MAP = {
 }
 
 
-def _equity_gap_rows(schoolyr, site_filter=None):
-    """For each key student group, compute Chronic Absenteeism Rate and Suspension Rate
-    against the whole-district baseline, with the gap in percentage points. A positive gap
-    means the group's rate is worse (higher) than the district average for that indicator.
+def _student_indicator_flags(schoolyr, site_filter=None, extra_columns=()):
+    """One pass over a year's students: returns (students, flags), where flags[i] is
+    {'chronic': bool, 'suspended': bool} for students[i]. Shared by the Equity Gaps and LCAP
+    dashboards so both classify chronic absence and suspension identically.
 
-    Deliberately NOT built on top of _chronic_absenteeism_rate()/_suspension_rate() called once
-    per subgroup — that re-fetches absence/incident data and re-walks each student's enrolled-days
-    window from scratch per call (6 subgroups x 2 indicators = 12 calls), which measured at ~8.5s.
-    This does one query pass and classifies every student once, then slices the same in-memory
-    result per subgroup — same page, ~10x faster.
+    `students` rows carry ssid_hash, ssid_enc, enter/exit dates, the subgroup columns used by
+    _EQUITY_SUBGROUPS, ethnicity, and any `extra_columns` (Student attributes) requested.
+    Returns ([], []) when the school year is missing or malformed.
     """
     from datetime import date as _date, timedelta
 
     if not schoolyr or '-' not in schoolyr:
-        return [], [], None, None
+        return [], []
 
     start_year   = int(schoolyr.split('-')[0])
     school_start = _date(start_year, 8, 25)
@@ -5487,10 +5996,10 @@ def _equity_gap_rows(schoolyr, site_filter=None):
     students = student_q.with_entities(
         Student.ssid_hash, Student.ssid_enc, Student.enter_date, Student.exit_date,
         Student.disability, Student.english_status, Student.frm_code, Student.foster, Student.dwelling,
-        Student.ethnicity
+        Student.ethnicity, *extra_columns
     ).all()
     if not students:
-        return [], [], None, None
+        return [], []
 
     # Absence.ssid is encrypted, so its cross-reference is keyed by ssid_hash (the blind
     # index). Incident.sisid stays a plain column, so that cross-reference needs the
@@ -5526,6 +6035,24 @@ def _equity_gap_rows(schoolyr, site_filter=None):
         return bool(enrolled_days) and abs_counts.get(s.ssid_hash, 0) / enrolled_days * 100 >= 10
 
     flags = [{'chronic': _is_chronic(s), 'suspended': bool(plain_ssid.get(s) and plain_ssid.get(s) in suspended_ssids)} for s in students]
+
+    return students, flags
+
+
+def _equity_gap_rows(schoolyr, site_filter=None):
+    """For each key student group, compute Chronic Absenteeism Rate and Suspension Rate
+    against the whole-district baseline, with the gap in percentage points. A positive gap
+    means the group's rate is worse (higher) than the district average for that indicator.
+
+    Deliberately NOT built on top of _chronic_absenteeism_rate()/_suspension_rate() called once
+    per subgroup — that re-fetches absence/incident data and re-walks each student's enrolled-days
+    window from scratch per call (6 subgroups x 2 indicators = 12 calls), which measured at ~8.5s.
+    This does one query pass and classifies every student once, then slices the same in-memory
+    result per subgroup — same page, ~10x faster.
+    """
+    students, flags = _student_indicator_flags(schoolyr, site_filter)
+    if not students:
+        return [], [], None, None
 
     total = len(students)
     baseline_ca = round(sum(f['chronic']   for f in flags) / total * 100, 1) if total else 0.0
@@ -5596,6 +6123,525 @@ def equity_gaps_dashboard():
         baseline_ca=baseline_ca,
         baseline_sr=baseline_sr,
     )
+
+
+# =============================================================================
+# ASSESSMENTS DASHBOARD (CAASPP / CAST / ELPAC / local tests from assessments.csv)
+# =============================================================================
+
+# Groups smaller than this are suppressed in group breakdowns, the same minimum n the
+# CA School Dashboard uses (and FERPA-minded small-cell practice generally).
+_MIN_GROUP_N = 11
+
+
+def _report_groups():
+    """(key, label, predicate) student groups for LCAP-style breakdowns: All Students, the
+    Equity Gaps subgroups, LCFF 'unduplicated' pupils, then race/ethnicity. Predicates take a
+    row with disability, english_status, frm_code, foster, dwelling and ethnicity."""
+    return ([('all', 'All Students', lambda s: True)] + _EQUITY_SUBGROUPS + [
+        ('unduplicated', 'Unduplicated (EL, Low Income, Foster)',
+         lambda s: s.english_status == 'EL' or s.frm_code in ('F', 'R') or bool(s.foster)),
+    ] + [(f'eth{code}', label, (lambda c: lambda s: s.ethnicity == c)(code))
+         for code, label in _EQUITY_ETHNICITY_MAP.items()])
+
+
+def _score_stats(results):
+    """Summary of a list of Assessment rows: n, % at level 3+ ('met'), average DFS, and the
+    count at each performance level 1-4. Rows without a level count toward n and avg DFS only."""
+    n = len(results)
+    levels = [r.performance_level for r in results if r.performance_level]
+    dfs = [r.dfs for r in results if r.dfs is not None]
+    return {
+        'n': n,
+        'leveled': len(levels),
+        'pct_met': round(sum(1 for lv in levels if lv >= 3) / len(levels) * 100, 1) if levels else None,
+        'avg_dfs': round(sum(dfs) / len(dfs), 1) if dfs else None,
+        'levels': [sum(1 for lv in levels if lv == k) for k in (1, 2, 3, 4)],
+    }
+
+
+def _assessment_results(schoolyr, site_filter=None, test_name=None, test_window=None):
+    q = Assessment.query.filter(Assessment.schoolyr == schoolyr)
+    if site_filter:
+        q = q.filter(Assessment.site_id == site_filter)
+    if test_name:
+        q = q.filter(Assessment.test_name == test_name)
+    if test_window is not None:
+        q = q.filter(Assessment.test_window == test_window)
+    return q.all()
+
+
+def _elpac_progress(schoolyr, site_filter=None):
+    """Simplified ELPAC progress: of students with an ELPAC Overall level both this year and
+    last year, the share who moved up at least one level or held at Level 4. (The state's
+    English Learner Progress Indicator splits levels 2 and 3 into low/high halves using scale
+    scores; this uses the four reported levels only, so treat it as an approximation.)"""
+    prev = _prev_schoolyr(schoolyr)
+    if not prev:
+        return None
+    cur = {r.student_id: r.performance_level for r in
+           _assessment_results(schoolyr, site_filter, 'ELPAC') if r.subject == 'Overall' and r.performance_level}
+    if not cur:
+        return None
+    old = {r.student_id: r.performance_level for r in
+           Assessment.query.filter(Assessment.schoolyr == prev, Assessment.test_name == 'ELPAC',
+                                   Assessment.subject == 'Overall',
+                                   Assessment.student_id.in_(cur.keys())).all() if r.performance_level}
+    both = [sid for sid in cur if sid in old]
+    if not both:
+        return {'n': 0, 'pct': None, 'up': 0, 'held4': 0, 'same': 0, 'down': 0}
+    up    = sum(1 for sid in both if cur[sid] > old[sid])
+    held4 = sum(1 for sid in both if cur[sid] == old[sid] == 4)
+    down  = sum(1 for sid in both if cur[sid] < old[sid])
+    return {'n': len(both), 'pct': round((up + held4) / len(both) * 100, 1),
+            'up': up, 'held4': held4, 'same': len(both) - up - held4 - down, 'down': down}
+
+
+@routes_blueprint.route('/assessments')
+@login_required
+def assessments_dashboard():
+    schoolyr    = session.get('active_schoolyr', '') or _default_schoolyr()
+    site_filter = session.get('active_site_filter', '')
+
+    tests = [t for (t,) in db.session.query(Assessment.test_name).filter(Assessment.schoolyr == schoolyr)
+             .distinct().order_by(Assessment.test_name).all()]
+    test_name = request.args.get('test', '')
+    if test_name not in tests:
+        test_name = 'CAASPP' if 'CAASPP' in tests else (tests[0] if tests else '')
+    windows = [w for (w,) in db.session.query(Assessment.test_window)
+               .filter(Assessment.schoolyr == schoolyr, Assessment.test_name == test_name)
+               .distinct().order_by(Assessment.test_window).all()] if test_name else []
+    test_window = request.args.get('window')
+    if test_window not in windows:
+        # Default to the last window alphabetically-sorted ('' = annual sorts first, so a
+        # district with only annual results lands on '').
+        test_window = windows[-1] if windows else None
+
+    results = _assessment_results(schoolyr, site_filter, test_name, test_window) if test_name else []
+    subjects = sorted({r.subject for r in results}, key=lambda x: ({'ELA': 0, 'Math': 1, 'Science': 2, 'Overall': 3}.get(x, 9), x))
+    by_subject = {subj: [r for r in results if r.subject == subj] for subj in subjects}
+    subject_stats = [(subj, _score_stats(rows)) for subj, rows in by_subject.items()]
+
+    def _grade_key(g):
+        g = (g or '').strip().upper()
+        return (-1, g) if g in ('K', 'TK') else ((int(g), g) if g.isdigit() else (99, g))
+    grades = sorted({r.grade for r in results if r.grade}, key=_grade_key)
+    grade_rows = [(g, [(_score_stats([r for r in by_subject[subj] if r.grade == g])) for subj in subjects])
+                  for g in grades]
+
+    # Student groups: join results to the same year's demographics row in Python (Assessment
+    # has no FK to Student — student records are per year, keyed by business student_id).
+    stu_ids = {r.student_id for r in results}
+    stu_map = {s.student_id: s for s in Student.query.with_entities(
+        Student.student_id, Student.disability, Student.english_status, Student.frm_code,
+        Student.foster, Student.dwelling, Student.ethnicity
+    ).filter(Student.schoolyr == schoolyr, Student.student_id.in_(stu_ids)).all()} if stu_ids else {}
+
+    group_rows = []
+    for key, label, in_group in _report_groups():
+        cells = []
+        any_shown = False
+        for subj in subjects:
+            rows = [r for r in by_subject[subj]
+                    if key == 'all' or (r.student_id in stu_map and in_group(stu_map[r.student_id]))]
+            st = _score_stats(rows)
+            st['suppressed'] = 0 < st['n'] < _MIN_GROUP_N
+            any_shown = any_shown or st['n'] > 0
+            cells.append(st)
+        if any_shown:
+            group_rows.append((label, cells))
+
+    level_labels = [_level_label(test_name, k) for k in (1, 2, 3, 4)]
+    if test_name == 'CAST':
+        level_labels = level_labels[:3] + ['—']
+
+    return render_template('dashboard/assessments.html',
+        current_page_name='Assessments',
+        schoolyr=schoolyr, tests=tests, test_name=test_name,
+        windows=windows, test_window=test_window,
+        subjects=subjects, subject_stats=subject_stats,
+        grade_rows=grade_rows, group_rows=group_rows,
+        level_labels=level_labels, min_group_n=_MIN_GROUP_N,
+        has_dfs=any(st['avg_dfs'] is not None for _, st in subject_stats),
+        elpac=_elpac_progress(schoolyr, site_filter) if test_name == 'ELPAC' else None,
+        prev_schoolyr=_prev_schoolyr(schoolyr),
+    )
+
+
+# =============================================================================
+# LCAP METRICS DASHBOARD
+# =============================================================================
+
+def _lcap_rows(schoolyr, site_filter=None):
+    """LCAP state-priority metrics for every student group, from one pass over the year's
+    students. Returns (rows, summary). Each row: label, n, and per-metric {'pct'/'dfs', 'n'}
+    cells; a cell whose denominator is under _MIN_GROUP_N carries suppressed=True."""
+    students, flags = _student_indicator_flags(
+        schoolyr, site_filter, extra_columns=(Student.student_id, Student.grade, Student.site_id))
+    if not students:
+        return [], None
+
+    caaspp = {}
+    for a in (Assessment.query.filter(Assessment.schoolyr == schoolyr, Assessment.test_name == 'CAASPP',
+                                      Assessment.subject.in_(('ELA', 'Math')),
+                                      Assessment.student_id.in_({s.student_id for s in students}))
+              .order_by(Assessment.test_window).all()):
+        caaspp[(a.student_id, a.subject)] = a  # last window wins
+    seniors = [s for s in students if (s.grade or '').lstrip('0') == '12']
+    grad = _grad_status_by_student(seniors)
+
+    def pct(hits, n):
+        return {'pct': round(hits / n * 100, 1) if n else None, 'n': n, 'suppressed': 0 < n < _MIN_GROUP_N}
+
+    def test_cell(idx, subject):
+        res = [caaspp[(students[i].student_id, subject)] for i in idx if (students[i].student_id, subject) in caaspp]
+        st = _score_stats(res)
+        return {'pct': st['pct_met'], 'dfs': st['avg_dfs'], 'n': st['n'], 'suppressed': 0 < st['n'] < _MIN_GROUP_N}
+
+    rows = []
+    for key, label, in_group in _report_groups():
+        idx = [i for i, s in enumerate(students) if in_group(s)]
+        if not idx:
+            continue
+        sr = [students[i] for i in idx if (students[i].grade or '').lstrip('0') == '12']
+        rows.append({
+            'key': key, 'label': label, 'n': len(idx),
+            'chronic':   pct(sum(flags[i]['chronic'] for i in idx), len(idx)),
+            'suspended': pct(sum(flags[i]['suspended'] for i in idx), len(idx)),
+            'ela':  test_cell(idx, 'ELA'),
+            'math': test_cell(idx, 'Math'),
+            'grad': pct(sum(1 for s in sr if grad.get(s.student_id) in ('Graduated', 'On Track')), len(sr)),
+        })
+
+    el   = sum(1 for s in students if s.english_status == 'EL')
+    rfep = sum(1 for s in students if s.english_status == 'RFEP')
+    summary = {
+        'reclass_rate': round(rfep / (el + rfep) * 100, 1) if (el + rfep) else None,
+        'el_count': el, 'rfep_count': rfep,
+        'elpac': _elpac_progress(schoolyr, site_filter),
+        'has_caaspp': bool(caaspp),
+        'has_grad': bool(grad),
+    }
+    return rows, summary
+
+
+def _lcap_context():
+    schoolyr    = session.get('active_schoolyr', '') or _default_schoolyr()
+    site_filter = session.get('active_site_filter', '')
+    rows, summary = _lcap_rows(schoolyr, site_filter)
+    site = db.session.get(Site, int(site_filter)) if site_filter and str(site_filter).isdigit() else None
+    return schoolyr, site, rows, summary
+
+
+@routes_blueprint.route('/lcap')
+@login_required
+def lcap_dashboard():
+    schoolyr, site, rows, summary = _lcap_context()
+    return render_template('dashboard/lcap.html',
+        current_page_name='LCAP Metrics',
+        schoolyr=schoolyr, site=site, rows=rows, summary=summary, min_group_n=_MIN_GROUP_N,
+        prev_schoolyr=_prev_schoolyr(schoolyr))
+
+
+@routes_blueprint.route('/lcap/export/csv')
+@login_required
+def lcap_export_csv():
+    """Group-level aggregates only (no student rows), with the same small-group suppression
+    as the page, so the file can go into an LCAP draft or a board packet as-is."""
+    schoolyr, site, rows, _ = _lcap_context()
+
+    def fmt(cell, field='pct'):
+        if cell['suppressed']:
+            return '*'
+        return '' if cell.get(field) is None else cell[field]
+
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(['School Year', 'Scope', 'Student Group', 'Enrollment',
+                'Chronic Absenteeism %', 'Suspension Rate %',
+                'CAASPP ELA % Met/Exceeded', 'CAASPP ELA Avg DFS', 'CAASPP ELA Tested',
+                'CAASPP Math % Met/Exceeded', 'CAASPP Math Avg DFS', 'CAASPP Math Tested',
+                'Seniors On Track/Graduated %', 'Seniors'])
+    scope = site.site_name if site else 'All sites'
+    for r in rows:
+        w.writerow([_csv_safe(v) for v in (
+            schoolyr, scope, r['label'], r['n'],
+            fmt(r['chronic']), fmt(r['suspended']),
+            fmt(r['ela']), fmt(r['ela'], 'dfs'), r['ela']['n'],
+            fmt(r['math']), fmt(r['math'], 'dfs'), r['math']['n'],
+            fmt(r['grad']), r['grad']['n'],
+        )])
+    resp = make_response(out.getvalue())
+    resp.headers['Content-Disposition'] = f'attachment; filename=lcap_metrics_{schoolyr}.csv'
+    resp.headers['Content-Type'] = 'text/csv; charset=utf-8'
+    return resp
+
+
+# =============================================================================
+# ATTENDANCE (TRUANCY) LETTERS
+# =============================================================================
+
+_LETTER_LANGS = {'en': 'English', 'es': 'Spanish'}
+
+
+class _SafeDict(dict):
+    """format_map() helper: an unknown {placeholder} in an admin-edited letter is left as-is
+    instead of raising KeyError."""
+    def __missing__(self, key):
+        return '{' + key + '}'
+
+
+def _truancy_thresholds(org=None):
+    org = org or db.session.get(Organization, 1)
+    return [
+        (org.truancy_tier1_threshold if org and org.truancy_tier1_threshold else 3),
+        (org.truancy_tier2_threshold if org and org.truancy_tier2_threshold else 5),
+        (org.truancy_tier3_threshold if org and org.truancy_tier3_threshold else 8),
+    ]
+
+
+def _truancy_tier(unexcused, thresholds):
+    tier = 0
+    for i, t in enumerate(thresholds, start=1):
+        if unexcused >= t:
+            tier = i
+    return tier
+
+
+def _letter_template(tier, lang):
+    from application.letter_defaults import DEFAULT_LETTERS
+    row = LetterTemplate.query.filter_by(tier=tier, language=lang).first()
+    if row:
+        return {'title': row.title, 'body': row.body, 'custom': True}
+    d = DEFAULT_LETTERS[(tier, lang)]
+    return {'title': d['title'], 'body': d['body'], 'custom': False}
+
+
+def _attendance_day_counts(schoolyr, ssid_hashes):
+    """{ssid_hash: (unexcused_days, unverified_days)} for the year. A day counts once however
+    many periods were missed; 'U' and 'T' count toward truancy, NULL type is 'unverified'.
+    A day with both a coded and an uncoded period counts only as coded."""
+    from collections import defaultdict
+    if not ssid_hashes:
+        return {}
+    days = defaultdict(lambda: {'u': set(), 'n': set()})
+    for h, d, t in (db.session.query(Absence.ssid_hash, Absence.abs_date, Absence.absence_type)
+                    .filter(Absence.school_yr == schoolyr, Absence.ssid_hash.in_(ssid_hashes),
+                            db.or_(Absence.absence_type.in_(('U', 'T')), Absence.absence_type.is_(None)))
+                    .all()):
+        if d is None:
+            continue
+        days[h]['u' if t in ('U', 'T') else 'n'].add(d)
+    return {h: (len(v['u']), len(v['n'] - v['u'])) for h, v in days.items()}
+
+
+def _letter_rows(schoolyr, site_filter=None):
+    """One row per student in the year who has reached at least Tier 1, plus students with
+    unverified absences only (so staff can see what still needs coding)."""
+    thresholds = _truancy_thresholds()
+    q = Student.query.filter(Student.schoolyr == schoolyr, Student.ssid_hash.isnot(None))
+    if site_filter:
+        q = q.filter(Student.site_id == site_filter)
+    students = q.all()
+    counts = _attendance_day_counts(schoolyr, [s.ssid_hash for s in students])
+    sent = {}
+    for l in (AttendanceLetter.query.filter(AttendanceLetter.schoolyr == schoolyr,
+                                            AttendanceLetter.student_id.in_([s.id for s in students]))
+              .order_by(AttendanceLetter.sent_at).all()) if students else []:
+        prev = sent.get(l.student_id)
+        if not prev or l.tier >= prev.tier:
+            sent[l.student_id] = l
+    rows = []
+    for s in students:
+        unexcused, unverified = counts.get(s.ssid_hash, (0, 0))
+        tier = _truancy_tier(unexcused, thresholds)
+        if not tier and not unverified:
+            continue
+        last = sent.get(s.id)
+        last_tier = last.tier if last else 0
+        rows.append({
+            'student': s, 'unexcused': unexcused, 'unverified': unverified,
+            'tier': tier, 'last_letter': last, 'last_tier': last_tier,
+            'due_tier': tier if tier > last_tier else 0,
+        })
+    rows.sort(key=lambda r: (-r['due_tier'], -r['unexcused'], r['student'].last_name or ''))
+    return rows, thresholds
+
+
+@routes_blueprint.route('/attendance-letters')
+@login_required
+def attendance_letters():
+    _require_not_teacher()
+    schoolyr    = session.get('active_schoolyr', '') or _default_schoolyr()
+    site_filter = session.get('active_site_filter', '')
+    view        = request.args.get('view', 'due')
+    rows, thresholds = _letter_rows(schoolyr, site_filter)
+    counts = {
+        'due': sum(1 for r in rows if r['due_tier']),
+        'sent': sum(1 for r in rows if r['last_tier']),
+        'unverified': sum(1 for r in rows if r['unverified']),
+        'tiers': [sum(1 for r in rows if r['tier'] == t) for t in (1, 2, 3)],
+    }
+    if view == 'due':
+        rows = [r for r in rows if r['due_tier']]
+    elif view == 'sent':
+        rows = [r for r in rows if r['last_tier']]
+    elif view == 'unverified':
+        rows = [r for r in rows if r['unverified']]
+    else:
+        view = 'all'
+    return render_template('attendance_letters.html',
+        current_page_name='Attendance Letters',
+        schoolyr=schoolyr, rows=rows, view=view, counts=counts, thresholds=thresholds,
+        langs=_LETTER_LANGS)
+
+
+def _selected_letter_students():
+    """Students named by repeated student_id params (GET or POST), each access-checked."""
+    ids = [int(x) for x in (request.values.getlist('student_id')) if str(x).isdigit()][:500]
+    students = Student.query.filter(Student.id.in_(ids)).all() if ids else []
+    for s in students:
+        require_site_access(s.site_id)
+    return students
+
+
+@routes_blueprint.route('/attendance-letters/print')
+@login_required
+def print_attendance_letters():
+    """Printable letters, one per page, for the selected students at each one's due tier (or
+    their current tier, for a reprint). Rendering doesn't record anything: staff use
+    'Record as sent' once the letters actually go out."""
+    _require_not_teacher()
+    lang = request.args.get('lang', 'en')
+    if lang not in _LETTER_LANGS:
+        lang = 'en'
+    schoolyr = session.get('active_schoolyr', '') or _default_schoolyr()
+    students = _selected_letter_students()
+    if not students:
+        flash('Select at least one student to print letters for.', 'warning')
+        return redirect(url_for('routes.attendance_letters'))
+
+    thresholds = _truancy_thresholds()
+    counts = _attendance_day_counts(schoolyr, [s.ssid_hash for s in students if s.ssid_hash])
+    org = db.session.get(Organization, 1)
+    today = datetime.now().date()
+    date_str = today.strftime('%B %d, %Y') if lang == 'en' else today.strftime('%d/%m/%Y')
+    letters = []
+    for s in sorted(students, key=lambda s: (s.last_name or '', s.first_name or '')):
+        unexcused = counts.get(s.ssid_hash, (0, 0))[0]
+        tier = _truancy_tier(unexcused, thresholds)
+        if not tier:
+            continue
+        tpl = _letter_template(tier, lang)
+        guardian = s.parents[0] if s.parents else None
+        site = s.site
+        principal = ' '.join(p for p in (site.principal_first_name, site.principal_last_name) if p) if site else ''
+        values = _SafeDict(
+            parent_name=(f'{guardian.first_name} {guardian.last_name}' if guardian
+                         else ('Parent/Guardian' if lang == 'en' else 'Padre/Madre/Tutor')),
+            student_name=f'{s.first_name} {s.last_name}', student_first_name=s.first_name,
+            student_id=s.student_id, grade=s.grade, school_name=site.site_name if site else '',
+            school_year=schoolyr, unexcused_count=unexcused, date=date_str,
+            principal_name=principal or ('Principal' if lang == 'en' else 'Director(a)'),
+            district_name=org.organization_name if org else '',
+        )
+        try:
+            body = tpl['body'].format_map(values)
+            title = tpl['title'].format_map(values)
+        except (ValueError, IndexError):
+            body, title = tpl['body'], tpl['title']  # stray brace in an edited template
+        letters.append({'student': s, 'tier': tier, 'title': title, 'body': body})
+    if not letters:
+        flash('None of the selected students has reached a letter tier.', 'warning')
+        return redirect(url_for('routes.attendance_letters'))
+    return render_template('attendance_letters_print.html', letters=letters, lang=lang,
+                           student_ids=[l['student'].id for l in letters])
+
+
+@routes_blueprint.route('/attendance-letters/record', methods=['POST'])
+@login_required
+def record_attendance_letters():
+    """Record that letters went out: one AttendanceLetter per student at their current tier,
+    plus an Attendance intervention (letter tier N -> Tier N) so the MTSS record shows it.
+    A student who already has a letter at that tier this year is skipped."""
+    _require_not_teacher()
+    lang = request.form.get('lang', 'en')
+    if lang not in _LETTER_LANGS:
+        lang = 'en'
+    schoolyr = session.get('active_schoolyr', '') or _default_schoolyr()
+    students = _selected_letter_students()
+    thresholds = _truancy_thresholds()
+    counts = _attendance_day_counts(schoolyr, [s.ssid_hash for s in students if s.ssid_hash])
+    today = datetime.now().date()
+    recorded = skipped = 0
+    for s in students:
+        unexcused = counts.get(s.ssid_hash, (0, 0))[0]
+        tier = _truancy_tier(unexcused, thresholds)
+        already = AttendanceLetter.query.filter_by(student_id=s.id, schoolyr=schoolyr, tier=tier).first()
+        if not tier or already:
+            skipped += 1
+            continue
+        iv = Intervention(
+            student_id=s.id, tier=f'Tier {tier}', category='Attendance',
+            description=f'Truancy letter {tier} sent ({_LETTER_LANGS[lang]}): {unexcused} unexcused day(s).',
+            start_date=today, status='Active', created_by_id=current_user.id,
+        )
+        db.session.add(iv)
+        db.session.flush()
+        db.session.add(AttendanceLetter(
+            student_id=s.id, schoolyr=schoolyr, tier=tier, language=lang,
+            unexcused_count=unexcused, sent_by_id=current_user.id, intervention_id=iv.id,
+        ))
+        recorded += 1
+    db.session.commit()
+    msg = f'Recorded {recorded} letter(s) as sent, each with an Attendance intervention.'
+    if skipped:
+        msg += f' {skipped} skipped (no tier reached, or that letter was already recorded).'
+    flash(msg, 'success' if recorded else 'warning')
+    return redirect(url_for('routes.attendance_letters'))
+
+
+@routes_blueprint.route('/attendance-letters/settings', methods=['GET', 'POST'])
+@login_required
+def attendance_letter_settings():
+    is_admin()
+    from application.letter_defaults import LETTER_PLACEHOLDERS
+    org = Organization.query.get_or_404(1)
+    if request.method == 'POST':
+        try:
+            t = [int(request.form.get(f'tier{i}', '')) for i in (1, 2, 3)]
+        except ValueError:
+            t = None
+        if not t or not (0 < t[0] < t[1] < t[2] <= 200):
+            flash('Thresholds must be whole numbers that increase from Tier 1 to Tier 3.', 'danger')
+            return redirect(url_for('routes.attendance_letter_settings'))
+        org.truancy_tier1_threshold, org.truancy_tier2_threshold, org.truancy_tier3_threshold = t
+        for tier in (1, 2, 3):
+            for lang in _LETTER_LANGS:
+                key = f'{tier}_{lang}'
+                row = LetterTemplate.query.filter_by(tier=tier, language=lang).first()
+                if request.form.get(f'reset_{key}'):
+                    if row:
+                        db.session.delete(row)
+                    continue
+                title = (request.form.get(f'title_{key}') or '').strip()[:200]
+                body  = (request.form.get(f'body_{key}') or '').replace('\r\n', '\n').strip()
+                default = _letter_template(tier, lang) if not row else None
+                if not title or not body:
+                    continue
+                if row:
+                    row.title, row.body = title, body  # updated_at bumps via onupdate
+                elif default and (title != default['title'] or body != default['body'].strip()):
+                    db.session.add(LetterTemplate(tier=tier, language=lang, title=title, body=body))
+        db.session.commit()
+        flash('Attendance letter settings saved.', 'success')
+        return redirect(url_for('routes.attendance_letter_settings'))
+
+    templates = {(tier, lang): _letter_template(tier, lang) for tier in (1, 2, 3) for lang in _LETTER_LANGS}
+    return render_template('attendance_letter_settings.html',
+        current_page_name='Attendance Letter Settings',
+        thresholds=_truancy_thresholds(org), templates=templates, langs=_LETTER_LANGS,
+        placeholders=LETTER_PLACEHOLDERS)
 
 
 # =============================================================================
@@ -5946,6 +6992,9 @@ def absences():
         query = query.filter(Absence.site_id == site_filter)
     if yr_filter:
         query = query.filter(Absence.school_yr == yr_filter)
+    _t_keys = _teacher_ssid_keys()
+    if _t_keys is not None:
+        query = query.filter(Absence.ssid_hash.in_(_t_keys[0])) if _t_keys[0] else query.filter(db.false())
     if grade_filter:
         query = query.filter(Absence.grade == grade_filter)
     if abs_types:
@@ -6290,6 +7339,9 @@ def incidents():
         query = query.filter(Incident.minor.isnot(None), Incident.minor != '')
     if yr_filter:
         query = query.filter(Incident.schoolyr == yr_filter)
+    _t_keys = _teacher_ssid_keys()
+    if _t_keys is not None:
+        query = query.filter(Incident.sisid.in_(_t_keys[1])) if _t_keys[1] else query.filter(db.false())
 
     total       = query.count()
     incidents_q = query.order_by(Incident.incident_date.desc()).offset(offset).limit(per_page).all()
@@ -6363,6 +7415,11 @@ def add_teacher():
 def teacher_details(teacher_id):
     teacher = Teacher.query.get_or_404(teacher_id)
     require_site_access(teacher.site_id)
+    # A teacher page lists that teacher's students — Teachers may open only their own.
+    if current_user.is_teacher:
+        own = current_user.teacher_record
+        if not own or teacher.id != own.id:
+            abort(403)
     # Flat, deduplicated list of students across all teacher's courses
     seen = set()
     teacher_students = []
@@ -6483,6 +7540,11 @@ def add_course():
 def course_details(course_id):
     course = Course.query.get_or_404(course_id)
     require_site_access(course.site_id)
+    # A course page lists its whole roster — Teachers may open only sections they teach.
+    if current_user.is_teacher:
+        own = current_user.teacher_record
+        if not own or course.teacher_id != own.id:
+            abort(403)
     student_dates = {
         r.student_id: (r.start_date, r.leave_date)
         for r in db.session.execute(
@@ -6559,6 +7621,9 @@ def parents():
     site_filter = session.get('active_site_filter', '')
     if site_filter:
         query = query.filter(Parent.students.any(Student.site_id == site_filter))
+    _t_ids = _teacher_student_ids()
+    if _t_ids is not None:
+        query = query.filter(Parent.students.any(Student.student_id.in_(_t_ids))) if _t_ids else query.filter(db.false())
     if search:
         # Parent.email is encrypted at rest, so it can't be searched with ilike() against
         # ciphertext — dropped from this OR, matching /users' own email-less search.
@@ -6591,6 +7656,8 @@ def parent_details(parent_id):
     if not current_user.has_all_site_access and not any(
         s.site_id in current_user.allowed_site_ids for s in parent.students
     ):
+        abort(403)
+    if not any(_student_visible(s) for s in parent.students):
         abort(403)
 
     # parent.students holds one row per school year per linked child — bulk upload
@@ -6674,8 +7741,10 @@ def calpads_compliance():
     total_students = base.count()
 
     def run_check(q):
+        # Counts stay site-wide (a data-quality total); the drill-down list of names is
+        # limited to a Teacher's own students, like every other student-level list.
         rows = q.order_by(Student.last_name, Student.first_name).all()
-        return len(rows), rows
+        return len(rows), [r for r in rows if _student_visible(r)]
 
     # Identity & Demographics
     ssid_count,    ssid_stu    = run_check(base.filter(Student.ssid_hash.is_(None)))
