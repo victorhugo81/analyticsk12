@@ -109,7 +109,7 @@
                     <td class="text-center"><p class="text-xs font-weight-bold mb-0 text-uppercase">{{ course.section_id }}</p></td>
                     <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ course.grade_level or '—' }}</p></td>
                     <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ course.period or '—' }}</p></td>
-                    <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ course.active_students | length }}</p></td>
+                    <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ enrolled_counts.get(course.id, 0) }}</p></td>
                     <td class="text-center">
                       <span class="badge badge-sm {{ 'bg-success' if course.status == 'Active' else 'bg-secondary' }}">
                         {{ course.status }}

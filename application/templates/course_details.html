@@ -51,10 +51,9 @@
           <div class="col-12 col-sm-6 col-lg-4">
             <p class="text-xs text-muted mb-0">Enrolled / Max Students</p>
             <p class="text-sm font-weight-bold mb-0">
-              {{ course.active_students | length }}
+              {{ enrolled }}
               {% if course.max_students %}
                 / {{ course.max_students }}
-                {% set enrolled = course.active_students | length %}
                 {% if enrolled >= course.max_students %}
                   <span class="badge bg-danger ms-1">Full</span>
                 {% elif enrolled >= (course.max_students * 0.9) | int %}
@@ -95,10 +94,10 @@
         <!-- Enrolled Students -->
         <p class="text-uppercase text-sm text-muted fw-bold mb-2 mt-5">
           Enrolled Students
-          <span class="badge bg-secondary ms-1">{{ course.active_students | length }}</span>
+          <span class="badge bg-secondary ms-1">{{ enrolled }}</span>
         </p>
         <hr class="mt-0 mb-3">
-        {% if course.students %}
+        {% if roster %}
         <div class="table-responsive">
           <table class="table align-items-center mb-0 table-striped">
             <thead>
@@ -112,7 +111,7 @@
               </tr>
             </thead>
             <tbody>
-              {% for student in course.students %}
+              {% for student in roster %}
               {% set dates = student_dates.get(student.id) %}
               {% set start_date = dates[0] if dates else None %}
               {% set leave_date = dates[1] if dates else None %}

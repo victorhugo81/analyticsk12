@@ -150,15 +150,19 @@ class StudentSubjectCredits(db.Model):
     in sync by `_recompute_grad_subject_credits()` whenever grades.csv is uploaded or the
     GraduationRequirement subject definitions change, so dashboard reads are a small indexed query.
     `subject_name` uses the sentinel 'Unclassified' rather than NULL for courses that don't match
-    any subject row, since MySQL treats NULL as distinct from itself under a unique constraint.
+    any subject row, since MySQL treats NULL as distinct from itself under a unique constraint
+    (and `schoolyr` uses '' for the same reason).
     """
     __tablename__ = 'student_subject_credits'
     __table_args__ = (
-        db.UniqueConstraint('student_id', 'subject_name', name='uq_student_subject'),
+        db.UniqueConstraint('student_id', 'subject_name', 'schoolyr', name='uq_student_subject_yr'),
     )
     id           = db.Column(db.Integer, primary_key=True, autoincrement=True)
     student_id   = db.Column(db.String(50), nullable=False, index=True)
     subject_name = db.Column(db.String(100), nullable=False)
+    # School year the credits were earned in ('YYYY-YYYY', from Grade.grades_courseyr; '' when
+    # unknown), so a past year's Graduation Status doesn't count credits earned afterwards.
+    schoolyr     = db.Column(db.String(9), nullable=False, default='', server_default='')
     credits      = db.Column(db.Numeric(8, 2), nullable=False, default=0)
     updated_at   = db.Column(db.DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
 

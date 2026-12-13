@@ -247,7 +247,7 @@ analyticsk12/
 │   ├── create_env.py
 │   ├── seed_data.py
 │   └── seed_academic_data.py
-├── sample_files/              # Sample CSV files for testing imports
+├── sample_files/              # Local sample district data, one folder per school year (not in git; generate_sample_data.py builds it)
 ├── main.py
 ├── config.py
 ├── pyproject.toml

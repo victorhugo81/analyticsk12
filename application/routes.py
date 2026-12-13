@@ -1925,7 +1925,7 @@ _SUBJECT_ALIASES = {'ELA': 'ELA', 'ENGLISH': 'ELA', 'ENGLISH LANGUAGE ARTS': 'EL
 # Performance level names per test (1-4), for display.
 _LEVEL_LABELS = {
     'CAASPP': {1: 'Standard Not Met', 2: 'Standard Nearly Met', 3: 'Standard Met', 4: 'Standard Exceeded'},
-    'CAST':   {1: 'Standard Not Met', 2: 'Standard Nearly Met', 3: 'Standard Met'},
+    'CAST':   {1: 'Standard Not Met', 2: 'Standard Nearly Met', 3: 'Standard Met', 4: 'Standard Exceeded'},
     'ELPAC':  {1: 'Minimally Developed', 2: 'Somewhat Developed', 3: 'Moderately Developed', 4: 'Well Developed'},
 }
 _GENERIC_LEVEL_LABELS = {1: 'Level 1', 2: 'Level 2', 3: 'Level 3', 4: 'Level 4'}
@@ -3853,15 +3853,20 @@ def _student_record_context(student):
 
         requirements = _load_grad_requirements()
 
+        # Same rules as the Graduation Status dashboard: only credits through the active school
+        # year count, and credits beyond a subject's requirement count toward the catch-all.
+        yr_filter = session.get('active_schoolyr', '')
+        track = (student.site.grad_track if student.site else None) or 'standard'
         completed = defaultdict(float)
         for gr in student_grade_records:
+            if yr_filter and (gr.grades_courseyr or '')[:9] > yr_filter:
+                continue
             course = course_map.get((gr.grades_schoolid, gr.grades_coursenum))
             subject = _grad_subject_for_course(course.department if course else None,
                                                 course.course_name if course else None, requirements)
             completed[subject] += float(gr.grades_credcomp or 0)
 
         # In-progress: currently-active enrollments for the active school year with no grade posted yet
-        yr_filter = session.get('active_schoolyr', '')
         graded_sections = {(gr.grades_schoolid, gr.grades_coursenum)
                             for gr in student_grade_records if gr.grades_courseyr == yr_filter}
         in_progress = defaultdict(float)
@@ -3871,10 +3876,17 @@ def _student_record_context(student):
             subject = _grad_subject_for_course(course.department, course.course_name, requirements)
             in_progress[subject] += float(course.credits or 0)
 
+        spill = sum(max(completed.get(r.subject_name, 0.0) - _grad_credits_for(r, track), 0.0)
+                    for r in requirements if not r.is_catch_all)
+        catch_all = next((r.subject_name for r in requirements if r.is_catch_all), None)
         tot_req = tot_comp = tot_prog = tot_rem = 0.0
         for req in requirements:
-            required = float(req.credits_required or 0)
+            required = _grad_credits_for(req, track)
             comp = completed.get(req.subject_name, 0.0)
+            if req.subject_name == catch_all:
+                comp += spill
+            elif comp > required:
+                comp = required  # the excess is shown under the catch-all instead
             prog = in_progress.get(req.subject_name, 0.0)
             rem  = max(required - comp - prog, 0.0)
             pct  = round(min(comp / required, 1.0) * 100, 1) if required else 0.0
@@ -4218,6 +4230,8 @@ def enrollment():
         .join(Course.active_students)
         .filter(Course.status == 'Active')
     )
+    if yr_filter:  # a section holds every year's student rows; count this year's only
+        course_enrollment_q = course_enrollment_q.filter(Student.schoolyr == yr_filter)
     if site_filter:
         course_enrollment_q = course_enrollment_q.filter(Course.site_id == site_filter)
     course_counts = course_enrollment_q.group_by(Course.id).all()
@@ -4761,21 +4775,96 @@ _GRAD_GRADE_IDX = {'9': 1, '10': 2, '11': 3, '12': 4}
 _GRAD_STATUS_ORDER = ['Credit Deficient', 'Behind', 'On Track', 'Graduated']
 
 
-def _grad_expected_fraction(grade, start_grade, end_grade):
+def _grad_expected_fraction(grade, start_grade, end_grade, progress=1.0):
     """How much of a subject's credits should typically be done by now, based on the grade
     span it's normally taken in — not a blanket 1/4-per-year split of the whole requirement.
-    E.g. Algebra I ('9'-'9') is expected 100% done by 9th grade; CTE ('12'-'12') is expected
-    0% done until senior year; Social Science ('10'-'12') ramps up starting sophomore year."""
+    E.g. Algebra I ('9'-'9') is expected 100% done by the end of 9th grade; CTE ('12'-'12') is
+    expected 0% done until senior year; Social Science ('10'-'12') ramps up from sophomore year.
+    `progress` is how much of the current grade's year is done (0, 0.5 or 1 — see
+    _grad_year_progress()), so a student isn't expected to have this year's credits in October."""
     g = _GRAD_GRADE_IDX.get(grade)
     s = _GRAD_GRADE_IDX.get(start_grade) or 1
     e = _GRAD_GRADE_IDX.get(end_grade) or 4
     if g is None:
         return 1.0
-    if g < s:
-        return 0.0
-    if g >= e:
+    years_done = (g - 1) + progress
+    return min(max((years_done - (s - 1)) / (e - s + 1), 0.0), 1.0)
+
+
+_GRAD_GRADE_POSTING_GRACE = timedelta(days=14)
+
+
+def _grad_year_progress(schoolyr, today=None):
+    """How much of `schoolyr`'s credits should have been posted by `today`: 0 before the first
+    semester's grades are in, 0.5 after mid-year, 1 once the year is over (any past year).
+    Credits post at term ends, not daily, so this steps rather than ramping. Uses the
+    Organization calendar for the current school year; any other year is estimated as
+    Aug 15 to Jun 10. Each step waits two weeks after the term ends for grades to be posted."""
+    today = today or datetime.now().date()
+    try:
+        start_yr, end_yr = (int(p) for p in (schoolyr or '').split('-'))
+    except ValueError:
         return 1.0
-    return (g - s + 1) / (e - s + 1)
+    first, last = datetime(start_yr, 8, 15).date(), datetime(end_yr, 6, 10).date()
+    org = db.session.get(Organization, 1)
+    if org and org.current_school_year == schoolyr and org.first_school_day and org.last_school_day:
+        first, last = org.first_school_day, org.last_school_day
+    if today >= last + _GRAD_GRADE_POSTING_GRACE:
+        return 1.0
+    if today >= first + (last - first) / 2 + _GRAD_GRADE_POSTING_GRACE:
+        return 0.5
+    return 0.0
+
+
+def _grad_subject_rows(requirements, track, grade, completed_by_subject, progress):
+    """Per-subject rows for one student: required, completed, expected-by-now.
+
+    * Credits beyond a subject's requirement count toward the catch-all (Electives), as a
+      transcript audit does: a third year of Spanish is still an elective credit.
+    * The catch-all (Electives) isn't paced on its own: electives fill whatever periods the
+      required courses leave, so how many a student has by a given grade varies. It is judged
+      instead by total credits earned against the overall pace (total required x the share of
+      high school done) — 'pace_completed'/'pace_expected', used by _grad_classify().
+    'credits' is the raw total earned (no double counting from the spill-over)."""
+    rows, spill, catch_all = [], 0.0, None
+    for r in requirements:
+        required = _grad_credits_for(r, track)
+        done = float(completed_by_subject.get(r.subject_name, 0.0))
+        row = {'name': r.subject_name, 'required': required, 'completed': done,
+               'expected': required * _grad_expected_fraction(grade, r.start_grade, r.end_grade, progress)}
+        if r.is_catch_all and catch_all is None:
+            catch_all = row
+        else:
+            spill += max(done - required, 0.0)
+        rows.append(row)
+    credits = sum(r['completed'] for r in rows)
+    if catch_all is not None:
+        catch_all['completed'] += spill
+        overall_pace = _grad_expected_fraction(grade, '9', '12', progress)
+        catch_all['expected'] = catch_all['required'] * overall_pace
+        catch_all['pace_completed'] = credits
+        catch_all['pace_expected'] = sum(r['required'] for r in rows) * overall_pace
+    return rows, credits
+
+
+def _grad_completed_by_student(student_ids, schoolyr):
+    """{student_id: {subject: credits}} from the StudentSubjectCredits cache, counting only
+    credits from `schoolyr` and earlier — a past year's view must not include credits the
+    student earned afterwards. Rows with an unknown year ('') always count."""
+    from collections import defaultdict
+    out = defaultdict(lambda: defaultdict(float))
+    if not student_ids:
+        return out
+    _ensure_grad_subject_credits()
+    q = (StudentSubjectCredits.query
+         .filter(StudentSubjectCredits.student_id.in_(set(student_ids)))
+         .with_entities(StudentSubjectCredits.student_id, StudentSubjectCredits.subject_name,
+                        StudentSubjectCredits.credits))
+    if schoolyr:
+        q = q.filter(StudentSubjectCredits.schoolyr <= schoolyr)
+    for stuid, subject, credits in q.all():
+        out[stuid][subject] += float(credits or 0)
+    return out
 
 
 def _grad_classify(subject_rows):
@@ -4790,9 +4879,10 @@ def _grad_classify(subject_rows):
     for r in subject_rows:
         if r['required'] <= 0 or r['completed'] >= r['required']:
             continue
-        if r['expected'] <= 0:
+        done, expected = r.get('pace_completed', r['completed']), r.get('pace_expected', r['expected'])
+        if expected <= 0:
             continue  # not due yet — doesn't count against the student
-        ratios.append(r['completed'] / r['expected'])
+        ratios.append(done / expected)
     worst_ratio = min(ratios) if ratios else 1.0
 
     if worst_ratio >= 1.0:
@@ -4815,29 +4905,21 @@ def _grad_credits_for(req_row, track):
     return float(req_row.credits_required or 0)
 
 
-def _grad_status_by_student(students):
+def _grad_status_by_student(students, schoolyr):
     """{student_id: Graduated/On Track/Behind/Credit Deficient} for `students` (rows with
-    student_id, grade, site_id), classified exactly as the Graduation Status dashboard does:
-    per-subject, grade-paced, track-aware, from the StudentSubjectCredits cache."""
-    from collections import defaultdict
+    student_id, grade, site_id) in `schoolyr`, classified exactly as the Graduation Status
+    dashboard does: per-subject, paced by grade and date, track-aware, from the cache."""
     requirements = _load_grad_requirements()
     if not students or not requirements:
         return {}
     site_track = {s.id: s.grad_track for s in Site.query.with_entities(Site.id, Site.grad_track).all()}
-    completed = defaultdict(lambda: defaultdict(float))
-    for stuid, subject, credits in (StudentSubjectCredits.query
-            .filter(StudentSubjectCredits.student_id.in_({s.student_id for s in students}))
-            .with_entities(StudentSubjectCredits.student_id, StudentSubjectCredits.subject_name,
-                           StudentSubjectCredits.credits).all()):
-        completed[stuid][subject] += float(credits or 0)
+    completed = _grad_completed_by_student([s.student_id for s in students], schoolyr)
+    progress = _grad_year_progress(schoolyr)
     out = {}
     for s in students:
         track = site_track.get(s.site_id) or 'standard'
-        out[s.student_id] = _grad_classify([{
-            'required':  _grad_credits_for(r, track),
-            'completed': completed[s.student_id].get(r.subject_name, 0.0),
-            'expected':  _grad_credits_for(r, track) * _grad_expected_fraction(s.grade, r.start_grade, r.end_grade),
-        } for r in requirements])
+        rows, _ = _grad_subject_rows(requirements, track, s.grade, completed[s.student_id], progress)
+        out[s.student_id] = _grad_classify(rows)
     return out
 
 
@@ -4879,7 +4961,8 @@ def _recompute_grad_subject_credits():
 
     grade_records = (
         Grade.query
-        .with_entities(Grade.grades_stuid, Grade.grades_schoolid, Grade.grades_coursenum, Grade.grades_credcomp)
+        .with_entities(Grade.grades_stuid, Grade.grades_schoolid, Grade.grades_coursenum,
+                       Grade.grades_courseyr, Grade.grades_credcomp)
         .all()
     )
 
@@ -4901,17 +4984,18 @@ def _recompute_grad_subject_credits():
     totals = defaultdict(float)
     for r in grade_records:
         subject = course_subject_map.get((r.grades_schoolid, r.grades_coursenum), no_course_subject)
-        totals[(r.grades_stuid, subject)] += float(r.grades_credcomp or 0)
+        totals[(r.grades_stuid, subject, (r.grades_courseyr or '')[:9])] += float(r.grades_credcomp or 0)
 
-    existing = {(row.student_id, row.subject_name): row for row in StudentSubjectCredits.query.all()}
+    existing = {(row.student_id, row.subject_name, row.schoolyr): row for row in StudentSubjectCredits.query.all()}
     seen = set()
-    for (stuid, subject), credits in totals.items():
-        seen.add((stuid, subject))
-        row = existing.get((stuid, subject))
+    for (stuid, subject, yr), credits in totals.items():
+        seen.add((stuid, subject, yr))
+        row = existing.get((stuid, subject, yr))
         if row:
             row.credits = round(credits, 2)
         else:
-            db.session.add(StudentSubjectCredits(student_id=stuid, subject_name=subject, credits=round(credits, 2)))
+            db.session.add(StudentSubjectCredits(student_id=stuid, subject_name=subject, schoolyr=yr,
+                                                 credits=round(credits, 2)))
 
     # Drop rows that no longer have any matching grade data (subject renamed/deleted, grades removed)
     for key, row in existing.items():
@@ -4919,6 +5003,14 @@ def _recompute_grad_subject_credits():
             db.session.delete(row)
 
     db.session.commit()
+
+
+def _ensure_grad_subject_credits():
+    """Build the credits cache if it's empty while grades exist (e.g. right after the migration
+    that added its school-year column, which clears it)."""
+    if (db.session.query(StudentSubjectCredits.id).first() is None
+            and db.session.query(Grade.id).first() is not None):
+        _recompute_grad_subject_credits()
 
 
 # ****************** Graduation Settings (subject-area requirements) *******************************
@@ -5054,8 +5146,6 @@ def graduation_status():
     else:
         required_by_track = manual_total_by_track
 
-    # Pre-index requirements by subject name so per-student rows can look up start/end grade
-    requirements_by_subject = {r.subject_name: r for r in requirements}
     site_track = {s.id: s.grad_track for s in Site.query.with_entities(Site.id, Site.grad_track).all()}
 
     # Base student query — active HS students only
@@ -5072,44 +5162,24 @@ def graduation_status():
         sq = sq.filter(Student.grade == grade_filter)
     students = sq.all()
 
-    # Completed credits per student, broken down by subject area, across all school years on record.
+    # Completed credits per student, broken down by subject area, through the selected school year.
     # Read from the StudentSubjectCredits summary table (kept in sync by _recompute_grad_subject_credits,
     # called after grades.csv/courses.csv/master_schedule.csv uploads and GraduationRequirement edits)
     # instead of re-summing the raw Grade table here — that table can run into the hundreds of
     # thousands of rows for a district's full grade history, and doing that work on every single
     # dashboard view was what made this page slow to load.
-    student_ids = [s.student_id for s in students]
-    credit_rows = (
-        StudentSubjectCredits.query
-        .filter(StudentSubjectCredits.student_id.in_(student_ids))
-        .with_entities(StudentSubjectCredits.student_id, StudentSubjectCredits.subject_name, StudentSubjectCredits.credits)
-        .all()
-    ) if student_ids else []
-
-    student_subject_completed = defaultdict(lambda: defaultdict(float))
-    for stuid, subject, credits in credit_rows:
-        student_subject_completed[stuid][subject] += float(credits or 0)
+    student_subject_completed = _grad_completed_by_student([s.student_id for s in students], yr_filter)
+    progress = _grad_year_progress(yr_filter)
 
     site_names = {s.id: s.site_name for s in Site.query.with_entities(Site.id, Site.site_name).all()}
 
     rows = []
     grade_status_counts = defaultdict(lambda: defaultdict(int))
     for s in students:
-        track = site_track.get(s.site_id, 'standard')
-        subj_required = subj_required_by_track[track]
+        track = site_track.get(s.site_id) or 'standard'
         required = required_by_track[track]
-        completed_by_subject = student_subject_completed.get(s.student_id, {})
-        subject_rows = []
-        for name, req_credits in subj_required.items():
-            req_row = requirements_by_subject.get(name)
-            fraction = _grad_expected_fraction(s.grade, req_row.start_grade, req_row.end_grade) if req_row else 1.0
-            subject_rows.append({
-                'name': name,
-                'required': req_credits,
-                'completed': completed_by_subject.get(name, 0.0),
-                'expected': req_credits * fraction,
-            })
-        credits  = sum(r['completed'] for r in subject_rows)
+        subject_rows, credits = _grad_subject_rows(requirements, track, s.grade,
+                                                   student_subject_completed.get(s.student_id, {}), progress)
         missing  = [r['name'] for r in subject_rows if r['completed'] < r['required']]
         expected = sum(r['expected'] for r in subject_rows)
         status   = _grad_classify(subject_rows)
@@ -5184,6 +5254,21 @@ def graduation_status():
 # ENROLLMENT K-6 AVAILABILITY
 # =============================================================================
 
+def _section_enrollment_counts(course_ids, schoolyr):
+    """{course_id: students currently enrolled} counting only `schoolyr`'s student rows.
+    Course has no school-year column, so each year's students_schedule.csv links that
+    year's Student rows to the same section — counting every link (course.active_students)
+    adds up all the years. A blank `schoolyr` counts every year."""
+    if not course_ids:
+        return {}
+    q = (db.session.query(student_course.c.course_id, func.count(student_course.c.student_id))
+         .join(Student, Student.id == student_course.c.student_id)
+         .filter(student_course.c.course_id.in_(list(course_ids)), student_course.c.leave_date.is_(None)))
+    if schoolyr:
+        q = q.filter(Student.schoolyr == schoolyr)
+    return dict(q.group_by(student_course.c.course_id).all())
+
+
 @routes_blueprint.route('/enrollment-k6')
 @login_required
 def enrollment_k6():
@@ -5226,12 +5311,13 @@ def enrollment_k6():
                    .all())
         if not courses:
             continue
+        counts = _section_enrollment_counts([c.id for c in courses], yr_filter)
 
         rows = []
         site_total = 0
         for course in courses:
             teacher  = course.teacher
-            enrolled = len(course.active_students)
+            enrolled = counts.get(course.id, 0)
             capacity = course.max_students or 0
             if not teacher and enrolled == 0:
                 continue
@@ -5319,12 +5405,13 @@ def enrollment_ms():
                    .all())
         if not courses:
             continue
+        counts = _section_enrollment_counts([c.id for c in courses], yr_filter)
 
         rows = []
         site_total = 0
         for course in courses:
             teacher  = course.teacher
-            enrolled = len(course.active_students)
+            enrolled = counts.get(course.id, 0)
             capacity = course.max_students or 0
             if not teacher and enrolled == 0:
                 continue
@@ -5410,12 +5497,13 @@ def enrollment_hs():
                    .all())
         if not courses:
             continue
+        counts = _section_enrollment_counts([c.id for c in courses], yr_filter)
 
         rows = []
         site_total = 0
         for course in courses:
             teacher  = course.teacher
-            enrolled = len(course.active_students)
+            enrolled = counts.get(course.id, 0)
             capacity = course.max_students or 0
             if not teacher and enrolled == 0:
                 continue
@@ -6208,13 +6296,16 @@ def assessments_dashboard():
     test_name = request.args.get('test', '')
     if test_name not in tests:
         test_name = 'CAASPP' if 'CAASPP' in tests else (tests[0] if tests else '')
-    windows = [w for (w,) in db.session.query(Assessment.test_window)
+    # Windows in the order they were given (earliest test date first), so Fall/Winter/Spring
+    # read in calendar order and the default is the most recent window, not the last name
+    # alphabetically. A window with no test dates sorts last.
+    windows = [w for (w, _) in db.session.query(Assessment.test_window, func.min(Assessment.test_date))
                .filter(Assessment.schoolyr == schoolyr, Assessment.test_name == test_name)
-               .distinct().order_by(Assessment.test_window).all()] if test_name else []
+               .group_by(Assessment.test_window)
+               .order_by(func.min(Assessment.test_date).is_(None), func.min(Assessment.test_date),
+                         Assessment.test_window).all()] if test_name else []
     test_window = request.args.get('window')
     if test_window not in windows:
-        # Default to the last window alphabetically-sorted ('' = annual sorts first, so a
-        # district with only annual results lands on '').
         test_window = windows[-1] if windows else None
 
     results = _assessment_results(schoolyr, site_filter, test_name, test_window) if test_name else []
@@ -6252,8 +6343,6 @@ def assessments_dashboard():
             group_rows.append((label, cells))
 
     level_labels = [_level_label(test_name, k) for k in (1, 2, 3, 4)]
-    if test_name == 'CAST':
-        level_labels = level_labels[:3] + ['—']
 
     return render_template('dashboard/assessments.html',
         current_page_name='Assessments',
@@ -6288,7 +6377,7 @@ def _lcap_rows(schoolyr, site_filter=None):
               .order_by(Assessment.test_window).all()):
         caaspp[(a.student_id, a.subject)] = a  # last window wins
     seniors = [s for s in students if (s.grade or '').lstrip('0') == '12']
-    grad = _grad_status_by_student(seniors)
+    grad = _grad_status_by_student(seniors, schoolyr)
 
     def pct(hits, n):
         return {'pct': round(hits / n * 100, 1) if n else None, 'n': n, 'suppressed': 0 < n < _MIN_GROUP_N}
@@ -6911,7 +7000,8 @@ def attendance_rates():
             db.session.query(student_course.c.course_id, Student.ssid_hash)
             .join(Student, Student.id == student_course.c.student_id)
             .filter(student_course.c.course_id.in_(course_ids),
-                    student_course.c.leave_date.is_(None))
+                    student_course.c.leave_date.is_(None),
+                    *([Student.schoolyr == yr_filter] if yr_filter else []))
             .all()
         )
         for course_id, ssid in enroll_rows:
@@ -7420,11 +7510,15 @@ def teacher_details(teacher_id):
         own = current_user.teacher_record
         if not own or teacher.id != own.id:
             abort(403)
-    # Flat, deduplicated list of students across all teacher's courses
+    # Flat, deduplicated list of students across all teacher's courses, for the active school
+    # year only (a section holds a separate Student row per year for each year it's scheduled).
+    yr_filter = session.get('active_schoolyr', '')
     seen = set()
     teacher_students = []
     for course in teacher.courses:
         for student in course.students:
+            if yr_filter and student.schoolyr != yr_filter:
+                continue
             if student.id not in seen:
                 seen.add(student.id)
                 teacher_students.append((student, course))
@@ -7444,6 +7538,7 @@ def teacher_details(teacher_id):
 
     return render_template('teacher_details.html', teacher=teacher,
                            teacher_students=teacher_students,
+                           enrolled_counts=_section_enrollment_counts([c.id for c in teacher.courses], yr_filter),
                            student_dates=student_dates,
                            active_student_count=active_student_count,
                            current_page_name=f'{teacher.first_name} {teacher.last_name}')
@@ -7551,8 +7646,12 @@ def course_details(course_id):
             student_course.select().where(student_course.c.course_id == course.id)
         ).all()
     }
+    # The section's roster for the active school year (it holds each year's Student rows).
+    yr_filter = session.get('active_schoolyr', '')
+    roster = [st for st in course.students if not yr_filter or st.schoolyr == yr_filter]
+    enrolled = sum(1 for st in roster if (student_dates.get(st.id) or (None, None))[1] is None)
     return render_template('course_details.html', course=course,
-                           student_dates=student_dates,
+                           student_dates=student_dates, roster=roster, enrolled=enrolled,
                            current_page_name=course.course_name)
 
 
