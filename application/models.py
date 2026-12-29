@@ -150,7 +150,7 @@ class StudentSubjectCredits(db.Model):
     in sync by `_recompute_grad_subject_credits()` whenever grades.csv is uploaded or the
     GraduationRequirement subject definitions change, so dashboard reads are a small indexed query.
     `subject_name` uses the sentinel 'Unclassified' rather than NULL for courses that don't match
-    any subject row, since MySQL treats NULL as distinct from itself under a unique constraint
+    any subject row, since SQL treats NULL as distinct from itself under a unique constraint
     (and `schoolyr` uses '' for the same reason).
     """
     __tablename__ = 'student_subject_credits'
@@ -491,7 +491,7 @@ class Absence(db.Model):
         db.Index('ix_absence_schoolyr_site', 'school_yr', 'site_id'),
         # The single most repeated query shape on these dashboards is "WHERE school_yr = ?
         # GROUP BY ssid" (called 3x per Absenteeism page load alone) — this composite lets
-        # MySQL satisfy both the filter and the grouping from one index instead of filtering
+        # the database satisfy both the filter and the grouping from one index instead of filtering
         # via ix_absence_schoolyr_site and then filesorting for the GROUP BY.
         db.Index('ix_absence_schoolyr_ssid', 'school_yr', 'ssid_hash'),
     )
@@ -739,7 +739,7 @@ class Assessment(db.Model):
     test_name         = db.Column(db.String(30), nullable=False)
     subject           = db.Column(db.String(50), nullable=False)
     # '' (not NULL) when the test has one window a year — NULL would break the unique key
-    # in MySQL (NULL != NULL), same reason as StudentSubjectCredits' 'Unclassified' sentinel.
+    # (NULL != NULL), same reason as StudentSubjectCredits' 'Unclassified' sentinel.
     test_window       = db.Column(db.String(20), nullable=False, default='', server_default='')
     test_date         = db.Column(db.Date,  nullable=True)
     scale_score       = db.Column(db.Float, nullable=True)

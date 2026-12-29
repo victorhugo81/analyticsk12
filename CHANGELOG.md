@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Docker Compose setup.** `docker compose up` runs the app, PostgreSQL 18 and Redis, for both development and production. Migrations are applied on start, and `installation/create_env.py` now generates `.env` without needing a database.
+- **MySQL import.** `installation/mysql_to_postgres.py` copies an existing MySQL install into PostgreSQL.
 - **Test scores.** New `assessments.csv` import for CAASPP (ELA/Math), CAST, ELPAC and local tests. When the file has no `dfs` column, Distance from Standard is calculated for CAASPP from each grade's "Standard Met" cut score. Results appear on a new **Assessments** dashboard (percent meeting standard, average DFS, level distribution, results by grade and by student group, and ELPAC year-over-year progress) and on a new Assessments tab on the student page. The file is also picked up by the manual and scheduled FTP syncs when present.
 - **LCAP Metrics dashboard.** Enrollment, chronic absenteeism, suspension rate, CAASPP ELA/Math results, seniors on track to graduate, EL reclassification and ELPAC progress, for every student group (EL, low income, foster, homeless, SWD, unduplicated pupils and each race/ethnicity). Groups under 11 students are suppressed. Includes a CSV export.
 - **Attendance (truancy) letters.** `absences.csv` takes an optional `absence_type` column (U unexcused, E excused, T tardy over 30 minutes). A new **Attendance Letters** page lists students who reached letter 1, 2 or 3 (3/5/8 days by default) and which letters are due. Letters print in English or Spanish, one per page. "Record as sent" logs the letter and adds an Attendance intervention at the matching tier. Admins can change the thresholds and the wording. The default wording follows Ed Code 48260.5/48261/48262 and should be reviewed by district counsel before first use. Absences without a type are shown as unverified and never trigger a letter.
@@ -17,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Printable student profile.** A one-page summary for SST, IEP, 504 and parent meetings, opened from "Print profile" on the student page. Each view is recorded in the audit log.
 
 ### Changed
+- **The database is now PostgreSQL instead of MySQL.** Existing installs must move their data; see "Moving an existing MySQL install to PostgreSQL" in the README.
+- Paginated lists have a fixed order for rows that tie, so a row can't repeat or go missing between pages.
 - **Graduation Status is more accurate.** The dashboard, the student Graduation tab and LCAP "seniors on track" now:
   - count only credits earned through the selected school year (a past year no longer includes later credits);
   - expect only the credits that should have been posted by today, so students aren't marked behind on courses still in progress (this year's credits are expected after mid-year and at year end);
@@ -27,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Re-uploading `absences.csv` now updates `absence_type` on absences already imported, so codes can be added after the fact.
 
 ### Upgrade notes
-- Run `flask --app main.py db upgrade` (migration `a7c3d9e1f2b4`). It adds the new tables and columns and fills in the teacher email lookup used for teacher scoping.
+- MySQL installs: before moving to PostgreSQL, run `flask --app main.py db upgrade` on the last MySQL release (migration `a7c3d9e1f2b4`). It adds the new tables and columns and fills in the teacher email lookup used for teacher scoping.
 - Check that each Teacher user's email matches their `staff.csv` email; otherwise that teacher sees no students.
 
 

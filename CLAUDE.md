@@ -10,56 +10,54 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Running the App
 
-```bash
-# Run dev server
-uv run flask --app "main:create_app('development')" run
+Everything runs in Docker Compose: `web`, `db` (Postgres 18) and `redis`.
 
-# Or activate the venv and use flask directly
-source .venv/bin/activate
-flask --app "main:create_app('development')" run
+```bash
+python3 installation/create_env.py     # writes .env (keys, DB password, ports, TZ); refuses if .env exists
+docker compose up -d --build    # http://localhost:<WEB_PORT>, default 8000
+docker compose logs -f web
 ```
 
-**Do not run `flask --app main.py run`** (without the factory argument) — the Flask CLI calls `create_app()` with no argument, which defaults to `ProductionConfig` (`config_name='default'`, by deliberate design — see `config.py`). `ProductionConfig` sets `SESSION_COOKIE_SECURE = True`, so on plain `http://localhost`, the browser silently discards the session cookie on every request. Symptom: any session-backed global filter (School Year, Site, Snap Date, Status) appears to reset/not update no matter what you pick, because `before_request`'s `set_session_defaults()` re-initializes a blank session on every single request.
+`compose.yaml` is the production stack (gunicorn, `create_app('production')`). `compose.dev.yaml` adds the Flask debug server and mounts the working copy at `/app`; `COMPOSE_FILE` in `.env` selects which files apply. Don't name it `compose.override.yaml`: Compose loads that automatically, and `copy2production.py` would carry debug mode into production.
 
-Dependencies are managed with `uv`. To add or sync packages:
-```bash
-uv sync
-uv add <package>
-```
+- **Dev must use `create_app('development')`.** Without the argument the app uses `ProductionConfig`, whose `Secure` session cookie can be dropped over plain HTTP, so session filters and login appear broken.
+- **One gunicorn worker only.** APScheduler runs inside the app process, so more workers would run every scheduled job more than once. Scale with threads.
+- `TZ` in the container matters: "today", the `localtime` filter and cron jobs all use server local time.
+
+Dependencies are managed with `uv` (`uv add <package>`, then rebuild the image). The venv is at `/opt/venv` in the image so the bind mount doesn't hide it.
 
 ---
 
 ## Database
 
-MySQL via PyMySQL. Connection string is in `.env` as `DATABASE_URL`.
+PostgreSQL via psycopg2. `compose.yaml` sets the container's `DATABASE_URL`; the one in `.env` is for commands run on the host.
+
+The container entrypoint applies migrations on every start. After changing a model:
 
 ```bash
-# Apply all pending migrations
-flask --app main.py db upgrade
-
-# Generate a new migration after model changes
-flask --app main.py db migrate -m "description"
-
-# Check current migration version
-flask --app main.py db current
+docker compose exec web flask --app main db migrate -m "description"
+docker compose exec web flask --app main db upgrade
 ```
 
-Migration files live in `migrations/versions/`. After adding or changing a model, always run `migrate` then `upgrade`.
+Migrations live in `migrations/versions_pg/` (set by `version_locations` in `migrations/alembic.ini`), starting from a single baseline. `migrations/versions/` is the retired MySQL history: it never ran on Postgres, never created the `user`/`site`/`role`/`organization` tables, and isn't read. Don't add files there.
+
+Postgres rules for queries (it is stricter than the MySQL this app started on):
+- `=` is case-sensitive. Compare names people type with `_ci_equals(column, value)`.
+- Comparing an integer column to a non-numeric string is an error, not "no match". Pass ids from the URL through `_id_param()` or `_clamp_site_filter()`.
+- `ORDER BY x DESC` puts NULLs first. Add `.nullslast()` on nullable columns.
+- Rows that tie in `ORDER BY` can change order between queries, so paginated lists must end with a unique column (`Model.id`).
+- Inserting an explicit `id` doesn't advance the sequence. Call `utils.reset_id_sequences()` afterward, as `seed_data.py` does.
 
 ---
 
 ## Seeding Data
 
 ```bash
-# 1. Create MySQL DB and write .env (interactive)
-python installation/create_env.py
-
-# 2. Seed roles, default site, admin user, default graduation requirements (interactive)
-python installation/seed_data.py
-
-# 3. Seed academic demo data (sites, students, teachers, courses, parents, absences, incidents, grades)
-python installation/seed_academic_data.py
+docker compose exec web python installation/seed_data.py           # roles, default site, admin user, default graduation requirements (interactive)
+docker compose exec web python installation/seed_academic_data.py  # demo data
 ```
+
+`installation/mysql_to_postgres.py` is the one-time import from a MySQL install (see README).
 
 ---
 
@@ -120,8 +118,8 @@ Key models and their notable fields:
 | `Incident` | Linked to student via `sisid` string (not FK); `site` is stored as the site acronym string. **`sisid` is intentionally left unencrypted** (unlike `Student.ssid`/`Absence.ssid`) — it's just a denormalized copy of the SSID used solely as this join key, not a system of record for it. Cross-referencing it against an encrypted `Student.ssid` means hashing the plaintext `sisid` with `utils.hash_ssid()` and comparing to `Student.ssid_hash`, not decrypting the Student side — see `discipline()`/`incidents()`/`_suspension_rate()` in `routes.py` for the pattern (bounded to the students who actually have incidents, not a district-wide decrypt). |
 | `Grade` | One row per student/course/term grade record (from `grades.csv`). `grades_stuid` matches `Student.student_id` (string, not FK) — the same student can have many rows across years. |
 | `GraduationRequirement` | Admin-configured subject-area credit requirements (e.g. "English" needs 40 credits). `department_list`/`keyword_list`/`exclude_keyword_list` are `@cached_property` (not `@property`) — they're read in a hot loop matching courses to subjects, so re-parsing the comma string on every access was a measured perf issue. `start_grade`/`end_grade` (e.g. Algebra I is `'9'`–`'9'`, Social Science is `'10'`–`'12'`) control how much of `credits_required` is "expected by now" per grade level — a freshman isn't dinged for not yet touching a 12th-grade-only subject. Exactly one row should have `is_catch_all=True`; rows are matched in `sort_order` order, so a specific row (e.g. Algebra I) must sort before the broader row it's carved out of (e.g. Mathematics). **No rows exist until seeded** — a bare migration alone creates none; both `installation/seed_data.py` and `installation/seed_academic_data.py` seed the same standard 8-row/220-credit default set (`GRADUATION_REQUIREMENTS`, idempotent on `subject_name` so running both in the documented order is safe), and a DB that skipped both will show every student at a flat `0 / 220` on the Graduation Status dashboard until rows are added (via either seeder or `/graduation-settings`). |
-| `StudentSubjectCredits` | **Cache table**, not source of truth — pre-summed completed credits per `(student_id, subject_name, schoolyr)` (`schoolyr` from `Grade.grades_courseyr`, `''` if unknown); readers go through `_grad_completed_by_student(ids, schoolyr)`, which counts only credits through that year and rebuilds an empty cache via `_ensure_grad_subject_credits()`. Exists because re-summing the raw `Grade` table (hundreds of thousands of rows district-wide) on every Graduation Status page view took 13+ seconds. Rebuilt by `_recompute_grad_subject_credits()` in `routes.py` — call it after any `grades.csv`/`courses.csv`/`master_schedule.csv` upload or `GraduationRequirement` CRUD, since course department/name changes affect subject classification too. Uses sentinel `'Unclassified'` instead of `NULL` for unmatched courses (MySQL treats `NULL != NULL` under a unique constraint). |
-| `Assessment` | One test result per `(student_id, schoolyr, test_name, subject, test_window)` from `assessments.csv`; `student_id` is the business ID string (no FK, like `Grade`). `test_window` is `''` (not NULL) for annual tests so the unique key works in MySQL. `test_name`/`subject` are normalized on import (`_normalize_test_name()`/`_normalize_subject()`: SBAC→CAASPP, English→ELA). `dfs` is computed from `_CAASPP_LEVEL3_CUTS` when the file omits it. `_latest_caaspp_levels()` feeds Early Warning (a level 1 sets the academic component to at least 50). |
+| `StudentSubjectCredits` | **Cache table**, not source of truth — pre-summed completed credits per `(student_id, subject_name, schoolyr)` (`schoolyr` from `Grade.grades_courseyr`, `''` if unknown); readers go through `_grad_completed_by_student(ids, schoolyr)`, which counts only credits through that year and rebuilds an empty cache via `_ensure_grad_subject_credits()`. Exists because re-summing the raw `Grade` table (hundreds of thousands of rows district-wide) on every Graduation Status page view took 13+ seconds. Rebuilt by `_recompute_grad_subject_credits()` in `routes.py` — call it after any `grades.csv`/`courses.csv`/`master_schedule.csv` upload or `GraduationRequirement` CRUD, since course department/name changes affect subject classification too. Uses sentinel `'Unclassified'` instead of `NULL` for unmatched courses (`NULL != NULL` under a unique constraint). |
+| `Assessment` | One test result per `(student_id, schoolyr, test_name, subject, test_window)` from `assessments.csv`; `student_id` is the business ID string (no FK, like `Grade`). `test_window` is `''` (not NULL) for annual tests so the unique key works. `test_name`/`subject` are normalized on import (`_normalize_test_name()`/`_normalize_subject()`: SBAC→CAASPP, English→ELA). `dfs` is computed from `_CAASPP_LEVEL3_CUTS` when the file omits it. `_latest_caaspp_levels()` feeds Early Warning (a level 1 sets the academic component to at least 50). |
 | `RiskSnapshot` | Saved Early Warning score per `(student_id, schoolyr, snapshot_date)` with its components and raw counts. Written only by `_take_risk_snapshot()` (replaces that day's rows). |
 | `LetterTemplate` / `AttendanceLetter` | `LetterTemplate`: admin override of letter wording per `(tier, language)`; no row = default from `letter_defaults.py`. `AttendanceLetter`: one row per letter recorded as sent (FK to `Student.id`, the year's row), linked to the `Intervention` it created. |
 | `Intervention` | MTSS/RTI support record (`tier`: Tier 1/2/3, `category`: Attendance/Behavior/Academic). FK to `Student.id` (not a string ID like Absence/Incident) since it's created via app forms, not CSV import. |

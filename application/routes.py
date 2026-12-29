@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 import time, os, re, csv, logging, secrets, ftplib, io, socket, ssl
 from collections import defaultdict
 from sqlalchemy.sql import func
-from sqlalchemy import case
+from sqlalchemy import case, extract
 from sqlalchemy.orm import joinedload
 
 # Security-relevant events (auth failures, lockouts, forbidden-access attempts) — kept on
@@ -115,6 +115,19 @@ def set_session_defaults():
             session['active_site_filter'] = str(current_user.site_id)
 
 
+def _id_param(value):
+    """A numeric id from the URL, or '' (no filter) if it isn't one. Postgres raises an
+    error when an integer column is compared to a non-numeric string."""
+    value = (value or '').strip()
+    return value if value.isascii() and value.isdigit() else ''
+
+
+def _ci_equals(column, value):
+    """Case-insensitive equality. Postgres `=` is case-sensitive, so names people type
+    (sites, roles, subjects) must be compared this way."""
+    return func.lower(column) == (value or '').strip().lower()
+
+
 _MAX_PER_PAGE = 100  # the largest "rows per page" option any list template offers
 
 
@@ -189,7 +202,7 @@ def set_site_filter():
         allowed = {str(i) for i in current_user.allowed_site_ids}
         if sf not in allowed:
             sf = str(current_user.site_id)
-    session['active_site_filter'] = sf
+    session['active_site_filter'] = _id_param(sf)
     return _redirect_back()
 
 
@@ -335,7 +348,7 @@ def _clamp_site_filter(site_filter):
     list routes that read site_filter straight from the URL instead of session.
     """
     if current_user.has_all_site_access:
-        return site_filter
+        return _id_param(site_filter)
     allowed = {str(i) for i in current_user.allowed_site_ids}
     return site_filter if site_filter in allowed else str(current_user.site_id)
 
@@ -831,8 +844,8 @@ def users():
 
     page, per_page, offset = _page_args()
     search = request.args.get('search', '').strip()
-    site_filter = request.args.get('site_filter', '').strip()
-    role_filter = request.args.get('role_filter', '').strip()
+    site_filter = _id_param(request.args.get('site_filter', ''))
+    role_filter = _id_param(request.args.get('role_filter', ''))
     query = User.query
     # Apply search filter
     if search:
@@ -849,7 +862,7 @@ def users():
     if role_filter:
         query = query.filter(User.role_id == role_filter)
     total = query.count()
-    users = query.order_by(User.first_name.asc()).offset(offset).limit(per_page).all()
+    users = query.order_by(User.first_name.asc(), User.id).offset(offset).limit(per_page).all()
     # Fetch all sites and roles for the filter dropdowns
     sites = Site.query.order_by(Site.site_name.asc()).all()
     roles = Role.query.order_by(Role.role_name.asc()).all()
@@ -1262,7 +1275,7 @@ def _process_student_rows(rows):
             existing.gradyr         = _parse_gradyr(row.get('gradyr', ''))
             existing.ethnicity      = _parse_ethnicity(row.get('race', ''))
             existing.frm_code       = frm_code
-            existing.english_status = row.get('english_status', '').strip() or None
+            existing.english_status = row.get('english_status', '').strip().upper() or None
             existing.enter_date     = _parse_date(row.get('entry_date'))
             existing.exit_date      = _parse_date(row.get('exit_date'))
             existing.disability     = disability
@@ -1286,7 +1299,7 @@ def _process_student_rows(rows):
                 gradyr        = _parse_gradyr(row.get('gradyr', '')),
                 ethnicity     = _parse_ethnicity(row.get('race', '')),
                 frm_code      = frm_code,
-                english_status= row.get('english_status', '').strip() or None,
+                english_status= row.get('english_status', '').strip().upper() or None,
                 enter_date    = _parse_date(row.get('entry_date')),
                 exit_date     = _parse_date(row.get('exit_date')),
                 disability    = disability,
@@ -1325,8 +1338,10 @@ def _process_sites_rows(rows):
     _raise_if_row_errors(_row_missing_field_errors(rows, SITE_REQUIRED), len(rows))
 
     # Pre-fetch all matching sites in one query to avoid mid-loop auto-flush
-    names = [row['site_name'].strip() for row in rows]
-    site_cache = {s.site_name: s for s in Site.query.filter(Site.site_name.in_(names)).all()}
+    # (matched case-insensitively, so a change of case in the file can't add a duplicate school)
+    names = [row['site_name'].strip().lower() for row in rows]
+    site_cache = {s.site_name.lower(): s for s in
+                  Site.query.filter(func.lower(Site.site_name).in_(names)).all()}
 
     for row in rows:
         name = row['site_name'].strip()
@@ -1338,7 +1353,7 @@ def _process_sites_rows(rows):
         city  = row.get('sitecity', '').strip() or None
         state = row.get('sitestate', '').strip() or None
         zip_  = row.get('sitezip', '').strip() or None
-        site = site_cache.get(name)
+        site = site_cache.get(name.lower())
         if site:
             site.site_acronyms         = row['site_acronyms'].strip()
             site.site_cds              = cds
@@ -1370,7 +1385,7 @@ def _process_sites_rows(rows):
                 principal_phone       = principal_phone,
             )
             db.session.add(new_site)
-            site_cache[name] = new_site  # prevent duplicate inserts if name appears twice in CSV
+            site_cache[name.lower()] = new_site  # prevent duplicate inserts if name appears twice in CSV
             added += 1
     return added, updated
 
@@ -2467,7 +2482,7 @@ def bulk_upload_users():
                         continue
                     name = row['site_name'].strip()
                     if name not in site_cache:
-                        site = Site.query.filter_by(site_name=name).first()
+                        site = Site.query.filter(_ci_equals(Site.site_name, name)).first()
                         site_cache[name] = site.id if site else None
                         if not site:
                             row_errors.append(f"Row {i}: site '{name}' not found")
@@ -2988,14 +3003,14 @@ def ftp_bulk_upload_users():
                 if not all([row.get('first_name'), row.get('last_name'), row.get('email'),
                             row.get('role_id'), row.get('site_name'), row.get('rm_num')]):
                     raise ValueError('Some rows in the CSV file are missing required fields.')
-                site = Site.query.filter_by(site_name=row['site_name']).first()
+                site = Site.query.filter(_ci_equals(Site.site_name, row['site_name'])).first()
                 if not site:
                     raise ValueError(f"Site '{row['site_name']}' not found. Please verify the CSV file.")
                 csv_emails.add(row['email'].strip().lower())
 
             # Second pass: upsert users
             for row in rows:
-                site = Site.query.filter_by(site_name=row['site_name']).first()
+                site = Site.query.filter(_ci_equals(Site.site_name, row['site_name'])).first()
                 existing_user = User.query.filter_by(email_hash=hash_email(row['email'].strip(), secret_key)).first()
                 if existing_user:
                     existing_user.first_name  = row['first_name']
@@ -3238,7 +3253,7 @@ def add_role():
     form = RoleForm()
     if form.validate_on_submit():
         # Check if a role with the same name already exists
-        existing_role = Role.query.filter_by(role_name=form.role_name.data).first()
+        existing_role = Role.query.filter(_ci_equals(Role.role_name, form.role_name.data)).first()
         if existing_role:
             flash('This role already exists.', 'danger')
             return render_template('add_role.html', form=form)  # Re-render form with the error message
@@ -3267,7 +3282,7 @@ def edit_role(role_id):
     form = RoleForm(obj=role)
     if form.validate_on_submit():
         # Check for duplicate entries
-        existing_role = Role.query.filter(Role.role_name == form.role_name.data, Role.id != role.id).first()
+        existing_role = Role.query.filter(_ci_equals(Role.role_name, form.role_name.data), Role.id != role.id).first()
         if existing_role:
             flash('This role already exists.', 'danger')
             return render_template('add_role.html', form=form)  # Re-render form with the error message
@@ -3481,7 +3496,7 @@ def add_notification():
     form = NotificationForm()
     if form.validate_on_submit():
         # Check if a notification with the same name already exists
-        existing_notification = Notification.query.filter_by(msg_name=form.msg_name.data).first()
+        existing_notification = Notification.query.filter(_ci_equals(Notification.msg_name, form.msg_name.data)).first()
         if existing_notification:
             flash('This notification name already exists.', 'danger')
             return render_template('add_notification.html', form=form)  # Re-render form with the error message
@@ -3520,7 +3535,7 @@ def edit_notification(notification_id):
 
         # Check for duplicate notification name
         existing_notification = Notification.query.filter(
-            Notification.msg_name == form.msg_name.data,
+            _ci_equals(Notification.msg_name, form.msg_name.data),
             Notification.id != notification.id
         ).first()
         if existing_notification:
@@ -3668,7 +3683,7 @@ def students():
         subgroup_label = (subgroup_label + ' · ' if subgroup_label else '') + 'English Status: ' + ', '.join(english_status)
 
     total      = query.count()
-    students_q = query.order_by(Student.last_name.asc(), Student.first_name.asc()).offset(offset).limit(per_page).all()
+    students_q = query.order_by(Student.last_name.asc(), Student.first_name.asc(), Student.id).offset(offset).limit(per_page).all()
     pagination = Pagination(page=page, per_page=per_page, total=total, css_framework='bootstrap5')
     sites = Site.query.order_by(Site.site_name.asc()).all()
 
@@ -3805,15 +3820,15 @@ def _student_record_context(student):
     require_student_access(student)."""
     student_absences = (Absence.query
                                .filter(Absence.ssid_hash == student.ssid_hash)
-                               .order_by(Absence.school_yr.desc(), Absence.abs_date.desc())
+                               .order_by(Absence.school_yr.desc().nullslast(), Absence.abs_date.desc().nullslast(), Absence.id)
                                .all()) if student.ssid_hash else []
     student_incidents = (Incident.query
                                  .filter(Incident.sisid == student.ssid)
-                                 .order_by(Incident.incident_date.desc())
+                                 .order_by(Incident.incident_date.desc().nullslast(), Incident.id)
                                  .all()) if student.ssid else []
     student_grade_records = (Grade.query
                                    .filter(Grade.grades_stuid == student.student_id)
-                                   .order_by(Grade.grades_courseyr.desc(), Grade.grades_term, Grade.grades_coursenum)
+                                   .order_by(Grade.grades_courseyr.desc().nullslast(), Grade.grades_term, Grade.grades_coursenum, Grade.id)
                                    .all())
     student_interventions = (Intervention.query
                                    .filter(Intervention.student_id == student.id)
@@ -4040,7 +4055,7 @@ def student_grades():
             query = query.filter(Grade.grades_coursenum == course_filter)
 
         total   = query.count()
-        results = (query.order_by(Student.last_name, Student.first_name, Grade.grades_coursenum, Grade.grades_term)
+        results = (query.order_by(Student.last_name, Student.first_name, Grade.grades_coursenum, Grade.grades_term, Grade.id)
                    .offset(offset).limit(per_page).all())
     else:
         total   = 0
@@ -4687,7 +4702,7 @@ def interventions():
     query = _scope_students(query)
 
     total = query.count()
-    rows = (query.order_by((Intervention.status == 'Active').desc(), Intervention.start_date.desc())
+    rows = (query.order_by((Intervention.status == 'Active').desc(), Intervention.start_date.desc(), Intervention.id)
                  .offset(offset).limit(per_page).all())
     pagination = Pagination(page=page, per_page=per_page, total=total, css_framework='bootstrap5')
 
@@ -5035,7 +5050,7 @@ def add_graduation_requirement():
     course_departments = sorted({c.department for c in Course.query.with_entities(Course.department).all() if c.department})
     form.departments.choices = [(d, d) for d in course_departments]
     if form.validate_on_submit():
-        existing = GraduationRequirement.query.filter_by(subject_name=form.subject_name.data.strip()).first()
+        existing = GraduationRequirement.query.filter(_ci_equals(GraduationRequirement.subject_name, form.subject_name.data)).first()
         if existing:
             flash('A subject area with this name already exists.', 'danger')
             return render_template('add_graduation_requirement.html', form=form)
@@ -5075,7 +5090,7 @@ def edit_graduation_requirement(req_id):
         form.departments.data = requirement.department_list
     if form.validate_on_submit():
         existing = GraduationRequirement.query.filter(
-            GraduationRequirement.subject_name == form.subject_name.data.strip(),
+            _ci_equals(GraduationRequirement.subject_name, form.subject_name.data),
             GraduationRequirement.id != requirement.id,
         ).first()
         if existing:
@@ -5307,7 +5322,7 @@ def enrollment_k6():
         courses = (Course.query
                    .filter_by(status='Active', site_id=site.id, grade_level=grade_filter)
                    .outerjoin(Teacher, Course.teacher_id == Teacher.id)
-                   .order_by(Teacher.last_name, Course.period)
+                   .order_by(Teacher.last_name.nullsfirst(), Course.period.nullsfirst(), Course.id)
                    .all())
         if not courses:
             continue
@@ -5401,7 +5416,7 @@ def enrollment_ms():
         courses = (Course.query
                    .filter_by(status='Active', site_id=site.id, grade_level=grade_filter)
                    .outerjoin(Teacher, Course.teacher_id == Teacher.id)
-                   .order_by(Teacher.last_name, Course.period)
+                   .order_by(Teacher.last_name.nullsfirst(), Course.period.nullsfirst(), Course.id)
                    .all())
         if not courses:
             continue
@@ -5493,7 +5508,7 @@ def enrollment_hs():
         courses = (Course.query
                    .filter_by(status='Active', site_id=site.id, grade_level=grade_filter)
                    .outerjoin(Teacher, Course.teacher_id == Teacher.id)
-                   .order_by(Teacher.last_name, Course.period)
+                   .order_by(Teacher.last_name.nullsfirst(), Course.period.nullsfirst(), Course.id)
                    .all())
         if not courses:
             continue
@@ -6841,9 +6856,9 @@ def absenteeism():
 
     # Absences per month
     month_rows = (base_q()
-                  .with_entities(func.month(Absence.abs_date).label('m'), func.count(Absence.id).label('cnt'))
+                  .with_entities(extract('month', Absence.abs_date).label('m'), func.count(Absence.id).label('cnt'))
                   .group_by('m').all())
-    month_dict = {r.m: r.cnt for r in month_rows if r.m}
+    month_dict = {int(r.m): r.cnt for r in month_rows if r.m}
     _month_names = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
     month_labels = [_month_names[m-1] for m in sorted(month_dict)]
     month_counts = [month_dict[m] for m in sorted(month_dict)]
@@ -6885,7 +6900,7 @@ def absenteeism():
     top_days = (base_q()
                 .with_entities(Absence.abs_date, func.count(Absence.id).label('cnt'))
                 .group_by(Absence.abs_date)
-                .order_by(func.count(Absence.id).desc())
+                .order_by(func.count(Absence.id).desc(), Absence.abs_date)
                 .limit(10)
                 .all())
 
@@ -6909,13 +6924,13 @@ def absenteeism():
         att = round(site_total_abs[s.id] / sp * 100, 1)
         site_table.append((s.site_acronyms, site_total_abs[s.id], att))
 
-    # Absences by day of week — MySQL WEEKDAY() returns 0=Mon..6=Sun, same convention as
-    # Python's date.weekday(), so no remapping is needed on the way out.
+    # Absences by day of week — ISODOW is 1=Mon..7=Sun; minus 1 matches Python's
+    # date.weekday() (0=Mon..6=Sun).
     _dow_names = {0:'Monday',1:'Tuesday',2:'Wednesday',3:'Thursday',4:'Friday',5:'Saturday',6:'Sunday'}
     dow_rows = (base_q()
-                .with_entities(func.weekday(Absence.abs_date).label('dow'), func.count(Absence.id).label('cnt'))
+                .with_entities(extract('isodow', Absence.abs_date).label('dow'), func.count(Absence.id).label('cnt'))
                 .group_by('dow').all())
-    dow_dict = {r.dow: r.cnt for r in dow_rows if r.dow is not None}
+    dow_dict = {int(r.dow) - 1: r.cnt for r in dow_rows if r.dow is not None}
     weekday_keys = sorted(k for k in dow_dict if k < 5)  # Mon–Fri only
     dow_labels  = [_dow_names[k] for k in weekday_keys]
     dow_counts  = [dow_dict[k] for k in weekday_keys]
@@ -6987,7 +7002,7 @@ def attendance_rates():
     courses_q = Course.query.filter_by(status='Active').options(joinedload(Course.teacher))
     if site_filter:
         courses_q = courses_q.filter(Course.site_id == site_filter)
-    courses_list = courses_q.order_by(Course.grade_level, Course.course_name).all()
+    courses_list = courses_q.order_by(Course.grade_level.nullsfirst(), Course.course_name, Course.id).all()
 
     # One lightweight (course_id, ssid) query for every active enrollment district-wide,
     # instead of accessing course.active_students per course — that was a separate query
@@ -7129,7 +7144,7 @@ def absences():
         query = query.filter(Absence.ssid_hash.in_(matching_ssids))
 
     total      = query.count()
-    absences_q = query.order_by(Absence.school_yr.desc(), Absence.site_id.asc()).offset(offset).limit(per_page).all()
+    absences_q = query.order_by(Absence.school_yr.desc().nullslast(), Absence.site_id.asc(), Absence.id).offset(offset).limit(per_page).all()
     pagination = Pagination(page=page, per_page=per_page, total=total, css_framework='bootstrap5')
     grades     = _GRADE_LIST
 
@@ -7434,7 +7449,7 @@ def incidents():
         query = query.filter(Incident.sisid.in_(_t_keys[1])) if _t_keys[1] else query.filter(db.false())
 
     total       = query.count()
-    incidents_q = query.order_by(Incident.incident_date.desc()).offset(offset).limit(per_page).all()
+    incidents_q = query.order_by(Incident.incident_date.desc().nullslast(), Incident.id).offset(offset).limit(per_page).all()
     pagination  = Pagination(page=page, per_page=per_page, total=total, css_framework='bootstrap5')
     sites       = sorted({i.site for i in Incident.query.with_entities(Incident.site).distinct() if i.site})
     # Incident.sisid stays plaintext, so rather than decrypting Student.ssid district-wide,
@@ -7482,7 +7497,7 @@ def teachers():
         query = query.filter(Teacher.department == dept_filter)
 
     total      = query.count()
-    teachers_q = query.order_by(Teacher.last_name.asc(), Teacher.first_name.asc()).offset(offset).limit(per_page).all()
+    teachers_q = query.order_by(Teacher.last_name.asc(), Teacher.first_name.asc(), Teacher.id).offset(offset).limit(per_page).all()
     pagination = Pagination(page=page, per_page=per_page, total=total, css_framework='bootstrap5')
     sites      = Site.query.order_by(Site.site_name.asc()).all()
     departments = sorted({t.department for t in Teacher.query.all() if t.department})
@@ -7613,7 +7628,7 @@ def courses():
         query = query.filter(Course.department == dept_filter)
 
     total       = query.count()
-    courses_q   = query.order_by(Course.course_name.asc()).offset(offset).limit(per_page).all()
+    courses_q   = query.order_by(Course.course_name.asc(), Course.id).offset(offset).limit(per_page).all()
     pagination  = Pagination(page=page, per_page=per_page, total=total, css_framework='bootstrap5')
     sites       = Site.query.order_by(Site.site_name.asc()).all()
     departments = sorted({c.department for c in Course.query.all() if c.department})
@@ -7732,7 +7747,7 @@ def parents():
         )
 
     total      = query.count()
-    parents_q  = query.order_by(Parent.last_name.asc(), Parent.first_name.asc()).offset(offset).limit(per_page).all()
+    parents_q  = query.order_by(Parent.last_name.asc(), Parent.first_name.asc(), Parent.id).offset(offset).limit(per_page).all()
     pagination = Pagination(page=page, per_page=per_page, total=total, css_framework='bootstrap5')
 
     return render_template('parents.html',

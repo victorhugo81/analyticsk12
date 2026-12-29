@@ -85,6 +85,24 @@ def decrypt_mail_password(encrypted: str, encryption_key: str) -> str:
         return ''
 
 
+def reset_id_sequences(session, metadata):
+    """Move every table's id sequence past its highest id.
+
+    Postgres doesn't advance a sequence when a row is inserted with an explicit id (the
+    seeders and the MySQL import do this), so the next normal insert would fail with a
+    duplicate key. Call it in the same transaction, after the inserts.
+    """
+    from sqlalchemy import text
+    quote = session.get_bind().dialect.identifier_preparer.quote
+    for table in metadata.sorted_tables:
+        if 'id' in table.c and table.c.id.primary_key:
+            name = quote(table.name)
+            session.execute(text(
+                f"SELECT setval(pg_get_serial_sequence(:t, 'id'), "
+                f"COALESCE((SELECT MAX(id) FROM {name}), 0) + 1, false)"
+            ), {'t': name})
+
+
 def validate_password(password: str, min_length: int = 12) -> Tuple[bool, Optional[str]]:
     """
     Validate password complexity requirements.

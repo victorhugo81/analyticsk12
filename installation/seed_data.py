@@ -9,6 +9,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from main import create_app, db
 from application.models import Organization, User, Role, Site, GraduationRequirement
+from application.utils import hash_email, reset_id_sequences
 
 from werkzeug.security import generate_password_hash
 from sqlalchemy.exc import SQLAlchemyError
@@ -54,8 +55,6 @@ admin_last_name = input("Enter admin last name (default: User): ") or "User"
 
 with app.app_context():
     try:
-        db.create_all()
-        
         # --- Organization ---
         school_district_name = os.getenv('DEFAULT_ORGANIZATION_NAME') or 'Default Organization'
         organization = db.session.get(Organization, 1)
@@ -112,7 +111,7 @@ with app.app_context():
                 print(f"Graduation requirement already exists: {r['subject_name']}")
 
         # --- Admin User ---
-        user = User.query.filter_by(email=admin_email).first()
+        user = User.query.filter_by(email_hash=hash_email(admin_email, app.config['BLIND_INDEX_KEY'])).first()
         if user:
             user.first_name = admin_first_name
             user.last_name = admin_last_name
@@ -133,6 +132,9 @@ with app.app_context():
             print("Admin user created.")
 
 
+        db.session.flush()
+        # The rows above use fixed ids, which don't advance Postgres's id sequences.
+        reset_id_sequences(db.session, db.metadata)
         db.session.commit()
         print("All data seeded successfully.")
 

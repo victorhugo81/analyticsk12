@@ -24,7 +24,7 @@ def run_org_ftp_schedule():
             _process_sites_rows, _process_student_rows, _process_staff_rows,
             _process_courses_rows, _process_master_schedule_rows,
             _process_student_schedule_rows, _process_parents_rows, _format_skip_summary,
-            _process_assessment_rows
+            _process_assessment_rows, _ci_equals
         )
         from werkzeug.security import generate_password_hash
 
@@ -294,14 +294,14 @@ def run_org_ftp_schedule():
                     if not all([row.get('first_name'), row.get('last_name'), row.get('email'),
                                 row.get('role_id'), row.get('site_name'), row.get('rm_num')]):
                         raise ValueError('Some rows are missing required fields.')
-                    site = Site.query.filter_by(site_name=row['site_name']).first()
+                    site = Site.query.filter(_ci_equals(Site.site_name, row['site_name'])).first()
                     if not site:
                         raise ValueError(f"Site '{row['site_name']}' not found.")
                     csv_emails.add(row['email'].strip().lower())
 
                 # Second pass: upsert users
                 for row in rows:
-                    site = Site.query.filter_by(site_name=row['site_name']).first()
+                    site = Site.query.filter(_ci_equals(Site.site_name, row['site_name'])).first()
                     existing = User.query.filter_by(email_hash=hash_email(row['email'].strip(), secret_key)).first()
                     if existing:
                         existing.first_name  = row['first_name']

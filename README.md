@@ -2,7 +2,7 @@
 
 ![AnalyticsK12 Logo](https://apps.zavistar.com/wp-content/uploads/2026/08/logo.png) 
 
-AnalyticsK12 is a K-12 school district analytics platform built with Flask and MySQL. It centralizes student demographics, attendance, discipline, grades and graduation progress, English Learner status, MTSS interventions, staffing, and family contact data across multiple school sites, and surfaces it through role-based dashboards and data quality tools.
+AnalyticsK12 is a K-12 school district analytics platform built with Flask and PostgreSQL. It centralizes student demographics, attendance, discipline, grades and graduation progress, English Learner status, MTSS interventions, staffing, and family contact data across multiple school sites, and surfaces it through role-based dashboards and data quality tools.
 
 [AnalyticsK12.com](https://AnalyticsK12.com) 
 
@@ -39,7 +39,9 @@ AnalyticsK12 is a K-12 school district analytics platform built with Flask and M
 
 - **Python 3.13+**
 - **Flask 3.x** with Flask-Login, Flask-WTF, Flask-Migrate, Flask-Mail, Flask-Limiter, APScheduler
-- **MySQL** via PyMySQL / SQLAlchemy
+- **PostgreSQL 18** via psycopg2 / SQLAlchemy
+- **Redis** for login rate limiting
+- **Docker Compose** for development and production
 - **Bootstrap 5** + Material Dashboard UI
 - See `pyproject.toml` for the complete dependency list
 
@@ -50,9 +52,8 @@ AnalyticsK12 is a K-12 school district analytics platform built with Flask and M
 ### Prerequisites
 
 - [Git](https://git-scm.com/downloads/)
-- [uv — Python package manager](https://docs.astral.sh/uv/getting-started/installation/)
-- [Python 3.13+](https://docs.astral.sh/uv/concepts/python-versions/)
-- [MySQL Server](https://dev.mysql.com/doc/mysql-getting-started/en/)
+- [Docker](https://docs.docker.com/get-docker/) with Compose v2
+- Python 3 (only to generate `.env`)
 
 ### Step 1: Clone the repository
 
@@ -61,58 +62,57 @@ git clone https://github.com/victorhugo81/analyticsk12
 cd analyticsk12
 ```
 
-### Step 2: Set up the virtual environment
+### Step 2: Create `.env`
 
 ```bash
-uv venv .venv
-source .venv/bin/activate   # macOS/Linux
-# .venv\Scripts\activate    # Windows
+python3 installation/create_env.py
 ```
 
-### Step 3: Install dependencies
+This asks for the time zone, the ports for the web app (default 8000) and the database (default 5432), and whether this is a local development install. It then writes a `.env` file with random keys and a random database password. Pick ports no other app on the machine uses. To write `.env` by hand instead, start from `.env.example`.
+
+> **Important:** never commit `.env`, and keep a backup of it. Without its `SECRET_KEY` and `DATA_ENCRYPTION_KEY`, logins stop working and encrypted data can't be read. The script never changes an existing `.env`.
+
+PostgreSQL keeps the password from its first start. If you lose `.env` after that, a newly generated one won't connect to the existing database: restore `.env` from your backup.
+
+### Step 3: Start the app
 
 ```bash
-uv sync
+docker compose up -d --build
 ```
 
-### Step 4: Configure the database
+This starts the web app, PostgreSQL and Redis, and applies any pending database migrations.
+
+The first start takes a little longer. Before going on, check that `docker compose ps` shows `web` as `healthy`.
+
+### Step 4: Seed initial data
 
 ```bash
-cd installation
-python create_env.py   # interactive — creates .env with SECRET_KEY and DATABASE_URL
+docker compose exec web python installation/seed_data.py           # roles, default site, admin user, default graduation requirements
+docker compose exec web python installation/seed_academic_data.py  # optional demo sites, students, staff, absences, incidents, grades
 ```
 
-> **Important:** Never commit `.env` to version control.
+Open [http://localhost:8000](http://localhost:8000) (or the web port you chose) and log in with the admin credentials you just created.
 
-Example `.env`:
-```
-SECRET_KEY=your_secure_random_key_here
-DATABASE_URL=mysql+pymysql://username:password@localhost/analyticsk12
-```
-
-### Step 5: Apply database migrations
+### Everyday commands
 
 ```bash
-cd ..
-flask --app main.py db upgrade
+docker compose logs -f web                                  # follow the app log
+docker compose exec db psql -U analyticsk12                 # database shell
+docker compose down                                         # stop; data stays in the pgdata volume
 ```
 
-### Step 6: Seed initial data
+> `docker compose down -v` also deletes the database.
+
+In development, your working copy is mounted into the container and the server reloads when a file changes. Rebuild (`docker compose up -d --build`) only after changing dependencies.
+
+After changing a model, create a migration, review the new file in `migrations/versions_pg/`, then apply it:
 
 ```bash
-python installation/seed_data.py           # roles, default site, admin user, default graduation requirements
-python installation/seed_academic_data.py  # demo sites, students, staff, absences, incidents, grades
+docker compose exec web flask --app main db migrate -m "description"
+docker compose exec web flask --app main db upgrade
 ```
 
-### Step 7: Start the development server
-
-```bash
-flask --app "main:create_app('development')" run
-```
-
-> **Important:** Don't run `flask --app main.py run` (without the factory argument) — the Flask CLI then calls `create_app()` with no argument, which falls back to `ProductionConfig` and marks the session cookie `Secure`. Browsers silently discard `Secure` cookies over plain `http://localhost`, so every session-based feature (School Year/Site/Status filters, login itself) will appear broken.
-
-Open [http://127.0.0.1:5000](http://127.0.0.1:5000) and log in with the admin credentials created during seeding.
+To run Flask outside Docker, start only the database with `docker compose up -d db` and use `uv run flask --app "main:create_app('development')" run`.
 
 ---
 
@@ -135,7 +135,7 @@ Navigate to **Organization → Bulk Upload**. Drop one or more supported CSV fil
 | `assessments.csv` | Add or update test results (CAASPP, CAST, ELPAC, local tests); feeds the Assessments and LCAP dashboards, the student Assessments tab, and Early Warning |
 | `users.csv` | Add or update system user accounts. Treated as the full roster: active users missing from the file are marked Inactive, except Admin accounts and the person running the import |
 
-Download column-reference templates from the upload page. All files accept UTF-8 or Windows (latin-1) encoding.
+See the [bulk upload CSV guide](docs/bulk-upload-csv-guide.md) for more on the files. Download column-reference templates from the upload page. All files accept UTF-8 or Windows (latin-1) encoding.
 
 Graduation Status also depends on **Graduation Settings** (Organization → Graduation Settings), where you define subject-area credit requirements (e.g. "English: 40 credits"), how courses map to them by department and/or course-name keywords, and the grade span each subject is normally completed across (e.g. Algebra I by 9th grade, Social Science phased in from 10th–12th).
 
@@ -156,49 +156,66 @@ Graduation Status also depends on **Graduation Settings** (Organization → Grad
 - FTPS connections verify the server certificate and hostname
 - CSV exports neutralize spreadsheet formulas (cells starting with `=`, `+`, `-`, `@`)
 - Sites and roles can't be deleted while users or student data still reference them, since the database would cascade-delete those records
-- Bulk student-data exports (`/students/export/csv`) are recorded in an audit log (who, when, filters used, record count) for FERPA accountability
+- Bulk student-data exports (`/students/export/csv`) and printable student profile views are recorded in an audit log (who, when, what, record count) for FERPA accountability
 
 ---
 
 ## Production Deployment
 
+Answer "N" to the local development question in `create_env.py` (or remove `COMPOSE_FILE` from `.env`), then:
+
 ```bash
-uv add gunicorn
-gunicorn -w 4 "main:create_app('production')"
+docker compose up -d --build
 ```
 
-> Always pass `'production'` explicitly — `create_app()` with no argument now falls back
-> to `ProductionConfig` as well (see `config.py`), but don't rely on that fallback alone;
-> an explicit argument is the difference between "safe by default" and "safe on purpose."
+The app listens on `127.0.0.1` only, on the web port you chose (default 8000). Put an HTTPS reverse proxy (Nginx, Caddy, Apache) in front of it that sets `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, and allows 100 MB uploads. Production session cookies require HTTPS.
 
-> **`TRUSTED_PROXY_COUNT`:** the command above serves gunicorn directly. In that setup, set
-> `TRUSTED_PROXY_COUNT=0`. The default (`1`) is only right behind exactly one reverse proxy
-> (Nginx, Apache, or a load balancer). Otherwise clients can spoof `X-Forwarded-For` and
-> bypass the login rate limit.
-
-Recommended `.env` additions for production:
-
-```
-RATELIMIT_STORAGE_URI=redis://localhost:6379/0
-
-# Number of reverse proxies in front of gunicorn (default 1). Set to 0 if gunicorn is
-# exposed directly, or clients can spoof X-Forwarded-For to bypass login rate limiting.
-TRUSTED_PROXY_COUNT=1
-
-# Key for the email/SSID lookup hashes (defaults to SECRET_KEY). Before rotating
-# SECRET_KEY on an existing install, set this to the current SECRET_KEY value first,
-# or every login and every attendance join will stop matching.
-# BLIND_INDEX_KEY=<current SECRET_KEY>
-```
+- **`TRUSTED_PROXY_COUNT`** is the number of proxies in front of the app (default `1`). A wrong value lets clients spoof their IP address and bypass the login rate limit.
+- **Keep one gunicorn worker.** Scheduled jobs run inside the app process, so a second worker would run each job twice. Raise `--threads` in the `Dockerfile` for more concurrency.
+- **`TZ`** (default `America/Los_Angeles`) sets the time zone for displayed times, "today", and scheduled jobs.
+- **Two installs on one machine** need different `WEB_PORT` and `DB_PORT` values in `.env`, and different folder names (Compose names the database volume after the folder).
+- **Rotating `SECRET_KEY`:** first set `BLIND_INDEX_KEY` to the current `SECRET_KEY`, or logins and attendance joins stop matching.
 
 FTPS connections verify the server's TLS certificate against the system CA store. If your
-FTPS host uses a private CA, set `FTP_CA_BUNDLE=/path/to/ca.pem`.
+FTPS host uses a private CA, mount the CA file into the `web` container and set `FTP_CA_BUNDLE` to its path there.
 
-> Use Redis for the rate limiter in production — the default in-memory storage resets on every restart and does not scale across workers.
+### Back up and restore
+
+```bash
+docker compose exec -T db pg_dump -U analyticsk12 -Fc analyticsk12 > backup.dump
+```
+
+Store the backup together with a copy of `.env`, somewhere other than this server. The dump contains student data, so protect it accordingly.
+
+Restoring replaces everything in the current database:
+
+```bash
+docker compose stop web
+docker compose exec -T db pg_restore -U analyticsk12 -d analyticsk12 --clean --if-exists --single-transaction < backup.dump
+docker compose start web
+```
+
+### Updating
+
+Back up the database, get the new code, then run `docker compose up -d --build`. Migrations are applied when the app starts. Check the [changelog](CHANGELOG.md) for upgrade notes.
+
+### Moving an existing MySQL install to PostgreSQL
+
+1. Back up MySQL and `.env`. While still on the last MySQL release, run `flask --app main.py db upgrade`, then stop the app.
+2. Update the code, rename the old `.env` to `.env.mysql`, and run `python3 installation/create_env.py`. Then edit the new `.env`:
+   - Replace `SECRET_KEY` and `DATA_ENCRYPTION_KEY` with the values from `.env.mysql`, and copy `BLIND_INDEX_KEY` if it was set. With different keys, the copied data can't be read.
+   - If the old file had no `DATA_ENCRYPTION_KEY`, the data was encrypted with the built-in development key: use `dev-data-key-insecure`. Production refuses to start with that key, so such an install can only run in development mode until its data is re-encrypted.
+   - Add `MYSQL_DATABASE_URL=` followed by the old `DATABASE_URL` value.
+   - Copy any other settings you had, such as `MAIL_*`, `FTP_CA_BUNDLE` or `TRUSTED_PROXY_COUNT`.
+3. Build the app and create the empty tables, without starting the web server: `docker compose build web`, then `docker compose run --rm web true`. Don't run the seeders.
+4. Copy the data (needs [uv](https://docs.astral.sh/uv/) on the host): `uv run --group mysql-import python installation/mysql_to_postgres.py`. It only reads MySQL, checks every table's row count, and saves nothing if a step fails.
+5. Start the app with `docker compose up -d`.
+
+If you change `DB_PORT` in `.env` later, change the port in `DATABASE_URL` too.
 
 ### Upgrading to the next release (district features)
 
-- Run `flask --app main.py db upgrade` (adds test scores, risk snapshots, attendance letters, and the teacher email lookup).
+- MySQL installs, before moving to PostgreSQL: run `flask --app main.py db upgrade` (adds test scores, risk snapshots, attendance letters, and the teacher email lookup).
 - Teacher logins are matched to staff records by email. A teacher whose login email differs from their `staff.csv` email sees no students until the two match.
 - Have district counsel review the attendance letter wording (Attendance Letters → Letter settings, in the sidebar under Academic) before the first mailing.
 
@@ -220,9 +237,9 @@ analyticsk12/
 ├── application/
 │   ├── models.py              # SQLAlchemy models
 │   ├── forms.py               # Flask-WTF form classes
-│   ├── routes.py              # All routes (~5800+ lines, single blueprint)
+│   ├── routes.py              # All routes (~8000 lines, single blueprint)
 │   ├── utils.py               # Encryption, hashing helpers
-│   ├── scheduled_jobs.py      # APScheduler FTP import job
+│   ├── scheduled_jobs.py      # APScheduler jobs: FTP import, weekly risk snapshot
 │   ├── static/
 │   │   ├── css/
 │   │   │   ├── style.css      # Site-wide design system (colors, spacing, buttons, forms, tables)
@@ -242,12 +259,20 @@ analyticsk12/
 │       ├── early_warning.html, interventions.html  # Early Warning + MTSS intervention tracking
 │       └── ...
 ├── migrations/
-│   └── versions/
+│   ├── versions_pg/           # PostgreSQL migrations
+│   └── versions/              # Retired MySQL migrations (reference only)
+├── docs/                      # CSV upload guide
+├── docker/entrypoint.sh       # Applies migrations, then starts the server
 ├── installation/
-│   ├── create_env.py
+│   ├── create_env.py          # Generates .env
+│   ├── mysql_to_postgres.py   # One-time import from a MySQL install
 │   ├── seed_data.py
 │   └── seed_academic_data.py
-├── sample_files/              # Local sample district data, one folder per school year (not in git; generate_sample_data.py builds it)
+├── sample_files/              # Local sample district data, one folder per school year (built by generate_sample_data.py)
+├── .env.example               # All .env settings
+├── Dockerfile
+├── compose.yaml               # Production stack
+├── compose.dev.yaml           # Development overrides
 ├── main.py
 ├── config.py
 ├── pyproject.toml
