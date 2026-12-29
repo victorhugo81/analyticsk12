@@ -30,8 +30,11 @@ AnalyticsK12 is a K-12 school district analytics platform built with Flask and P
 - **Role-based access control** — Admin, District Administrator, School Administrator, Teacher, and Staff roles with route-level enforcement. Only Admin and District Administrator can view data across every school; School Administrator can be assigned to more than one campus by an Admin/District Administrator, everyone else is scoped to their own site. Teachers see only the students in their own course sections. Only Admins can change a user's role, email, or password.
 - **Encrypted PII and credentials** — Email addresses (users, students, teachers, parents), phone numbers (parents, site principals), student statewide IDs (SSID), SMTP passwords, and FTP credentials all stored encrypted using Fernet symmetric encryption.
 - **Login security** — Rate limiting, account lockout after repeated failures, admin-initiated account unlock, forced password change on first login, minimum 12-character complexity requirement. Deactivating a user or changing their password signs them out of every existing session.
+- **Works on phones and tablets** — Every page adapts to the screen size, and the sidebar can be collapsed to icons on a desktop.
 - **Session-based global filters** — School year, site, snap date, and student status filters persist across all pages for the session.
 - **Upload log** — Every bulk import is logged with added/updated counts, uploader, timestamp, and error details.
+
+For how to use each page, see the [instructions](docs/instructions/README.md).
 
 ---
 
@@ -42,7 +45,7 @@ AnalyticsK12 is a K-12 school district analytics platform built with Flask and P
 - **PostgreSQL 18** via psycopg2 / SQLAlchemy
 - **Redis** for login rate limiting
 - **Docker Compose** for development and production
-- **Bootstrap 5** + Material Dashboard UI
+- **Bootstrap 5** with a custom responsive design, and **Chart.js 4** for charts (no front-end build step)
 - See `pyproject.toml` for the complete dependency list
 
 ---
@@ -118,7 +121,7 @@ To run Flask outside Docker, start only the database with `docker compose up -d 
 
 ## Bulk CSV Import
 
-Navigate to **Organization → Bulk Upload**. Drop one or more supported CSV files onto the upload zone. Files are processed in dependency order automatically (sites → staff → demographics → absences/incidents → courses → schedules/parents/grades → users), with a processing modal shown while large files are still uploading and a result modal summarizing what was added/updated/skipped once it's done.
+In the sidebar, open **Settings → Data Integration**, then click **Bulk upload** (Admin only). Drop one or more supported CSV files onto the upload zone. Files are processed in dependency order automatically (sites → staff → demographics → absences/incidents → courses → schedules/parents/grades → users), with a processing modal shown while large files are still uploading and a result modal summarizing what was added/updated/skipped once it's done.
 
 | File | Purpose |
 |---|---|
@@ -137,7 +140,7 @@ Navigate to **Organization → Bulk Upload**. Drop one or more supported CSV fil
 
 See the [bulk upload CSV guide](docs/bulk-upload-csv-guide.md) for more on the files. Download column-reference templates from the upload page. All files accept UTF-8 or Windows (latin-1) encoding.
 
-Graduation Status also depends on **Graduation Settings** (Organization → Graduation Settings), where you define subject-area credit requirements (e.g. "English: 40 credits"), how courses map to them by department and/or course-name keywords, and the grade span each subject is normally completed across (e.g. Algebra I by 9th grade, Social Science phased in from 10th–12th).
+Graduation Status also depends on **Graduation Settings** (**Settings → Graduation Settings** in the sidebar), where you define subject-area credit requirements (e.g. "English: 40 credits"), how courses map to them by department and/or course-name keywords, and the grade span each subject is normally completed across (e.g. Algebra I by 9th grade, Social Science phased in from 10th–12th).
 
 ---
 
@@ -217,7 +220,7 @@ If you change `DB_PORT` in `.env` later, change the port in `DATABASE_URL` too.
 
 - MySQL installs, before moving to PostgreSQL: run `flask --app main.py db upgrade` (adds test scores, risk snapshots, attendance letters, and the teacher email lookup).
 - Teacher logins are matched to staff records by email. A teacher whose login email differs from their `staff.csv` email sees no students until the two match.
-- Have district counsel review the attendance letter wording (Attendance Letters → Letter settings, in the sidebar under Academic) before the first mailing.
+- Have district counsel review the attendance letter wording (**Records → Attendance Letters** in the sidebar, then **Letter settings**) before the first mailing.
 
 ### Upgrading to 2026.2.3
 
@@ -242,26 +245,30 @@ analyticsk12/
 │   ├── scheduled_jobs.py      # APScheduler jobs: FTP import, weekly risk snapshot
 │   ├── static/
 │   │   ├── css/
-│   │   │   ├── style.css      # Site-wide design system (colors, spacing, buttons, forms, tables)
-│   │   │   └── dashboards.css
+│   │   │   ├── style.css      # Design tokens (colors, spacing) and base styles
+│   │   │   ├── components.css # App layout, tables, KPI tiles, forms, pages
+│   │   │   └── dashboards.css # Chart sizes and print rules
 │   │   ├── download/          # CSV upload templates
 │   │   └── js/
 │   └── templates/
 │       ├── includes/
 │       │   ├── nav.html
+│       │   ├── ui.html        # Shared page macros
 │       │   └── footer.html
-│       ├── base.html
+│       ├── base.html          # Layout for signed-in pages
+│       ├── auth_base.html     # Layout for sign-in and error pages
 │       ├── index.html
 │       ├── bulk_upload_data.html
 │       ├── organization.html
 │       ├── student_details.html
-│       ├── dashboard/         # Demographics, SWD, EL Progress, discipline, absenteeism, graduation, enrollment, calpads
+│       ├── dashboard/         # Analytics dashboards
 │       ├── early_warning.html, interventions.html  # Early Warning + MTSS intervention tracking
 │       └── ...
 ├── migrations/
 │   ├── versions_pg/           # PostgreSQL migrations
 │   └── versions/              # Retired MySQL migrations (reference only)
 ├── docs/                      # CSV upload guide
+│   └── instructions/          # User guide for every page, with screenshots
 ├── docker/entrypoint.sh       # Applies migrations, then starts the server
 ├── installation/
 │   ├── create_env.py          # Generates .env

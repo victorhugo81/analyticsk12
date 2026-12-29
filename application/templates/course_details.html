@@ -1,148 +1,60 @@
 {% extends 'base.html' %}
+{% from 'includes/ui.html' import page_header, fact, tag, date, status_tag, empty_state %}
+{% block page_h1 %}{% endblock %}
 {% block content %}
 
-<div class="row">
-  <div class="col-12">
-    <div class="main-card-box card my-4">
-      <div class="card-header p-0 position-relative mt-n4 z-index-2">
-        <div class="bg-gradient-main shadow-dark border-radius-lg pt-4 pb-3">
-          <h2 class="text-white ps-3">
-            <i class="material-symbols-rounded opacity-5">menu_book</i>
-            {{ course.course_name }}
-          </h2>
-        </div>
-      </div>
-      <div class="card-body px-4 pb-4">
+<div class="page">
+  {{ page_header(course.course_name, course.description or '') }}
 
-        <!-- Course Information -->
-        <p class="text-uppercase text-sm text-muted fw-bold mb-2 mt-3">Course Information</p>
-        <hr class="mt-0 mb-3">
-        <div class="row g-3 mb-4">
-          <div class="col-12 col-sm-6 col-lg-4">
-            <p class="text-xs text-muted mb-0">Course Name</p>
-            <p class="text-sm font-weight-bold mb-0">{{ course.course_name }}</p>
-          </div>
-          <div class="col-12 col-sm-6 col-lg-4">
-            <p class="text-xs text-muted mb-0">Section ID</p>
-            <p class="text-sm font-weight-bold mb-0 text-uppercase">{{ course.section_id }}</p>
-          </div>
-          <div class="col-12 col-sm-6 col-lg-4">
-            <p class="text-xs text-muted mb-0">Grade Level</p>
-            <p class="text-sm font-weight-bold mb-0">{{ course.grade_level or '—' }}</p>
-          </div>
-          <div class="col-12 col-sm-6 col-lg-4">
-            <p class="text-xs text-muted mb-0">Department</p>
-            <p class="text-sm font-weight-bold mb-0">{{ course.department or '—' }}</p>
-          </div>
-          <div class="col-12 col-sm-6 col-lg-4">
-            <p class="text-xs text-muted mb-0">Period</p>
-            <p class="text-sm font-weight-bold mb-0">{{ course.period or '—' }}</p>
-          </div>
-          <div class="col-12 col-sm-6 col-lg-4">
-            <p class="text-xs text-muted mb-0">Site</p>
-            <p class="text-sm font-weight-bold mb-0">{{ course.site.site_name }}</p>
-          </div>
-          <div class="col-12 col-sm-6 col-lg-4">
-            <p class="text-xs text-muted mb-0">Status</p>
-            <span class="badge badge-sm {{ 'bg-success' if course.status == 'Active' else 'bg-secondary' }}">
-              {{ course.status }}
-            </span>
-          </div>
-          <div class="col-12 col-sm-6 col-lg-4">
-            <p class="text-xs text-muted mb-0">Enrolled / Max Students</p>
-            <p class="text-sm font-weight-bold mb-0">
-              {{ enrolled }}
-              {% if course.max_students %}
-                / {{ course.max_students }}
-                {% if enrolled >= course.max_students %}
-                  <span class="badge bg-danger ms-1">Full</span>
-                {% elif enrolled >= (course.max_students * 0.9) | int %}
-                  <span class="badge bg-warning text-dark ms-1">Near capacity</span>
-                {% endif %}
-              {% endif %}
-            </p>
-          </div>
-          {% if course.description %}
-          <div class="col-12">
-            <p class="text-xs text-muted mb-0">Description</p>
-            <p class="text-sm mb-0">{{ course.description }}</p>
-          </div>
-          {% endif %}
-        </div>
+  <dl class="panel facts">
+    {% call fact('Section ID') %}<span class="text-uppercase">{{ course.section_id or '—' }}</span>{% endcall %}
+    {{ fact('Grade level', course.grade_level) }}
+    {{ fact('Department', course.department) }}
+    {{ fact('Period', course.period) }}
+    {{ fact('Site', course.site.site_name) }}
+    {% call fact('Status') %}{{ status_tag(course.status) }}{% endcall %}
+    {% call fact('Enrolled / max students') %}
+      {{ enrolled }}{% if course.max_students %} / {{ course.max_students }}
+      {% if enrolled >= course.max_students %}{{ tag('Full', 'critical') }}
+      {% elif enrolled >= (course.max_students * 0.9) | int %}{{ tag('Near capacity', 'warning') }}{% endif %}{% endif %}
+    {% endcall %}
+    {% call fact('Teacher') %}{% if course.teacher %}<a class="text-capitalize" href="{{ url_for('routes.teacher_details', teacher_id=course.teacher.id) }}">{{ course.teacher.last_name }}, {{ course.teacher.first_name }}</a>{% else %}—{% endif %}{% endcall %}
+    {{ fact('Teacher email', course.teacher.email if course.teacher else '') }}
+  </dl>
 
-        <!-- Teacher -->
-        <p class="text-uppercase text-sm text-muted fw-bold mb-2 mt-5">Teacher</p>
-        <hr class="mt-0 mb-3">
-        <div class="row g-3 mb-4">
-          <div class="col-12 col-sm-6 col-lg-4">
-            <p class="text-xs text-muted mb-0">Assigned Teacher</p>
-            {% if course.teacher %}
-            <a href="{{ url_for('routes.teacher_details', teacher_id=course.teacher.id) }}"
-               class="text-sm font-weight-bold text-dark text-capitalize">
-              {{ course.teacher.last_name }}, {{ course.teacher.first_name }}
-            </a>
-            {% else %}
-            <p class="text-sm font-weight-bold mb-0">—</p>
-            {% endif %}
-          </div>
-          <div class="col-12 col-sm-6 col-lg-4">
-            <p class="text-xs text-muted mb-0">Email</p>
-            <p class="text-sm font-weight-bold mb-0">{{ course.teacher.email if course.teacher and course.teacher.email else '—' }}</p>
-          </div>
-        </div>
-
-        <!-- Enrolled Students -->
-        <p class="text-uppercase text-sm text-muted fw-bold mb-2 mt-5">
-          Enrolled Students
-          <span class="badge bg-secondary ms-1">{{ enrolled }}</span>
-        </p>
-        <hr class="mt-0 mb-3">
-        {% if roster %}
-        <div class="table-responsive">
-          <table class="table align-items-center mb-0 table-striped">
-            <thead>
-              <tr>
-                <th class="text-uppercase text-xxs font-weight-bolder">Name</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">Student ID</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">Grade</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">Start Date</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">Leave Date</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for student in roster %}
-              {% set dates = student_dates.get(student.id) %}
-              {% set start_date = dates[0] if dates else None %}
-              {% set leave_date = dates[1] if dates else None %}
-              <tr class="table-highlight-row {{ 'text-muted' if leave_date else '' }}">
-                <td>
-                  <a href="{{ url_for('routes.student_details', student_id=student.id) }}"
-                     class="text-sm font-weight-bold text-dark text-capitalize">
-                    {{ student.last_name }}, {{ student.first_name }}
-                  </a>
-                </td>
-                <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ student.student_id }}</p></td>
-                <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ student.grade }}</p></td>
-                <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ start_date.strftime('%m/%d/%y') if start_date else '—' }}</p></td>
-                <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ leave_date.strftime('%m/%d/%y') if leave_date else '—' }}</p></td>
-                <td class="text-center">
-                  <span class="badge badge-sm {{ 'bg-secondary' if leave_date else 'bg-success' }}">
-                    {{ 'Inactive' if leave_date else 'Active' }}
-                  </span>
-                </td>
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-        {% else %}
-        <p class="text-sm text-muted">No students enrolled.</p>
-        {% endif %}
-
-      </div>
+  <h2 class="section-title">Enrolled students <span class="tab-count">{{ enrolled }}</span></h2>
+  <div class="panel panel--table">
+    {% if roster %}
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col">Name</th>
+            <th scope="col">Student ID</th>
+            <th scope="col">Grade</th>
+            <th scope="col">Start date</th>
+            <th scope="col">Leave date</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for student in roster %}
+          {% set dates = student_dates.get(student.id) or (none, none) %}
+          <tr{% if dates[1] %} class="is-inactive"{% endif %} data-href="{{ url_for('routes.student_details', student_id=student.id) }}">
+            <td><a class="text-capitalize" href="{{ url_for('routes.student_details', student_id=student.id) }}">{{ student.last_name }}, {{ student.first_name }}</a></td>
+            <td>{{ student.student_id }}</td>
+            <td>{{ student.grade }}</td>
+            <td>{{ date(dates[0], '%m/%d/%y') }}</td>
+            <td>{{ date(dates[1], '%m/%d/%y') }}</td>
+            <td>{{ status_tag('Inactive' if dates[1] else 'Active') }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
     </div>
+    {% else %}
+    {{ empty_state('No students enrolled', icon='group_off') }}
+    {% endif %}
   </div>
 </div>
-
 {% endblock %}

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Docker Compose setup.** `docker compose up` runs the app, PostgreSQL 18 and Redis, for both development and production. Migrations are applied on start, and `installation/create_env.py` now generates `.env` without needing a database.
 - **MySQL import.** `installation/mysql_to_postgres.py` copies an existing MySQL install into PostgreSQL.
+- **School dates for past years.** Data Integration has a new **Past school years** section for the first and last day of school of each past year. They replace the August 25 to June 10 estimate in past attendance figures and decide when a year counts as over. When the current school year moves forward, the old year's dates are kept automatically. Needs the new migration, which is applied when the app starts.
 - **Test scores.** New `assessments.csv` import for CAASPP (ELA/Math), CAST, ELPAC and local tests. When the file has no `dfs` column, Distance from Standard is calculated for CAASPP from each grade's "Standard Met" cut score. Results appear on a new **Assessments** dashboard (percent meeting standard, average DFS, level distribution, results by grade and by student group, and ELPAC year-over-year progress) and on a new Assessments tab on the student page. The file is also picked up by the manual and scheduled FTP syncs when present.
 - **LCAP Metrics dashboard.** Enrollment, chronic absenteeism, suspension rate, CAASPP ELA/Math results, seniors on track to graduate, EL reclassification and ELPAC progress, for every student group (EL, low income, foster, homeless, SWD, unduplicated pupils and each race/ethnicity). Groups under 11 students are suppressed. Includes a CSV export.
 - **Attendance (truancy) letters.** `absences.csv` takes an optional `absence_type` column (U unexcused, E excused, T tardy over 30 minutes). A new **Attendance Letters** page lists students who reached letter 1, 2 or 3 (3/5/8 days by default) and which letters are due. Letters print in English or Spanish, one per page. "Record as sent" logs the letter and adds an Attendance intervention at the matching tier. Admins can change the thresholds and the wording. The default wording follows Ed Code 48260.5/48261/48262 and should be reviewed by district counsel before first use. Absences without a type are shown as unverified and never trigger a letter.
@@ -19,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Printable student profile.** A one-page summary for SST, IEP, 504 and parent meetings, opened from "Print profile" on the student page. Each view is recorded in the audit log.
 
 ### Changed
+- **New look for every page.** The navy brand color and logo stay. The sidebar is now light, with groups that open and close and an icon-only mode. School year, site, student status and date filters sit in one bar at the top. Dashboards, lists, detail pages, forms, the home page and the sign-in pages share one layout that works on phones and tablets. Charts use colors that are easier to tell apart for color-blind readers. Attendance letters and the printable student profile are unchanged.
+- The student page lists each course once instead of repeating it.
 - **The database is now PostgreSQL instead of MySQL.** Existing installs must move their data; see "Moving an existing MySQL install to PostgreSQL" in the README.
 - Paginated lists have a fixed order for rows that tie, so a row can't repeat or go missing between pages.
 - **Graduation Status is more accurate.** The dashboard, the student Graduation tab and LCAP "seniors on track" now:
@@ -29,6 +32,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The default requirements now keep Algebra II out of Algebra I, pace Mathematics from 10th grade and Arts/World Language over 11th–12th. The migration applies these to requirement rows that still match the old defaults; edited rows are left alone. The credits cache is rebuilt automatically on the first Graduation Status view after upgrading.
 - **Teachers see only their own students.** A Teacher login now sees, in student lists, details, absences, incidents, interventions, parents, grades and drill-downs, only students enrolled in the teacher's own course sections. Dashboard totals still cover the whole site. The teacher's login is matched to their staff record (staff.csv) by email; a teacher whose email doesn't match sees no students and is shown a notice. Teachers can't use Attendance Letters.
 - Re-uploading `absences.csv` now updates `absence_type` on absences already imported, so codes can be added after the fact.
+
+### Fixed
+- **Overall attendance on Attendance Rates was too low.** It counted a student's absence once for every class they take. It now counts each absence once.
+- **Attendance figures use the school calendar.** School days are counted from the first and last day of school in the organization settings, instead of always August 25 to June 10. This changes absence rates and chronic absenteeism for the current school year on every page that shows them. Past years use the dates entered under **Past school years** (see Added), or the estimate if there are none.
+- **Chronic absenteeism was undercounted for past school years** in the Absenteeism tiles and the Absences list. They could use a student's enrollment dates from a different year. Grade, site, and the Demographics filters on the Absences list, and ethnicity on Absenteeism, now also come from the selected year.
+- **The incident rate on Discipline was too low.** It divided one year's incidents by the students of every school year. It now uses every student enrolled in the selected year, including those who have since left, the same as the suspension rate. Incidents by grade also use each student's grade in the selected year.
+- **Past school years could look empty.** Students, Early Warning, Demographics, Enrollment, Students with Disabilities, EL Progress, Absenteeism, Attendance Rates and Graduation Status counted only students still enrolled today, so a year came out empty if every student had been given an exit date when it ended. A finished year now counts students who were enrolled at the end of it, and shows them as Active. Exit dates in the last 30 days of the year count as year-end exits. Class sizes on Attendance Rates and Enrollment treat leave dates the same way. An "As of" date within the year is still exact.
+- **Change from last year on Enrollment was wrong.** With a site selected, the tile compared that site with last year's whole district. The grade and site tables compared this year's active students with last year's full list, including students who had left. All three now use the same Students filter for both years, and the tile and the grade table use the selected site.
+- **Absenteeism rates were too low with an "As of" date set.** Absences were counted up to that date, but divided by all the school days so far. School days, enrolled days and the student count now stop at that date too.
+- The last letter date on Attendance Letters could show the next day for letters recorded in the evening.
+- Student Grades showed 25 rows per page in the menu but listed 10.
+- The `users.csv` guide on the upload page listed the wrong roles for `role_id`. It now lists the real ones.
+- Removed the Registration card from the home page, and its switch in the organization settings. It led to a page that doesn't exist.
+- The Delete button on the Edit Intervention page did nothing.
+- The print button on the Enrollment dashboard did nothing.
+- The set-password page showed a missing logo and the wrong product name.
+- Password hints now state the actual rule: at least 12 characters, with upper and lower case letters, a number and a special character.
 
 ### Upgrade notes
 - MySQL installs: before moving to PostgreSQL, run `flask --app main.py db upgrade` on the last MySQL release (migration `a7c3d9e1f2b4`). It adds the new tables and columns and fills in the teacher email lookup used for teacher scoping.

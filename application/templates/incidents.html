@@ -1,170 +1,72 @@
 {% extends 'base.html' %}
+{% from 'includes/ui.html' import page_header, search_box, filter_select, table_foot, tag, empty_state %}
+{% block page_h1 %}{% endblock %}
 {% block content %}
-<style>
-  .ssid-link:hover { color: var(--bs-main-color-primary, #1d4ed8) !important; }
-</style>
 
-<div class="row">
-  <div class="col-12">
-    <div class="main-card-box card my-4">
-      <div class="card-header p-0 position-relative mt-n4 z-index-2">
-        <div class="bg-gradient-main custom-title-card">
-          <h2 class="text-white text-capitalize ps-3">
-            <i class="material-symbols-rounded opacity-5">report</i> {{ current_page_name }}
-          </h2>
-        </div>
-      </div>
-      <div class="card-body px-4 pb-4">
-        <br>
+{% set my_sites = ([current_user.site] + current_user.sites) | unique(attribute='id') | list %}
+{% set search = request.args.get('search', '') %}
 
-        <!-- Search box -->
-        <div class="search-content-box mb-4">
-          <div class="row justify-content-between">
-            <div class="col">
-              <form method="get" class="d-flex">
-                <input type="hidden" name="site_filter" value="{{ site_filter }}">
-                <input type="hidden" name="type_filter" value="{{ type_filter }}">
-                <input type="hidden" name="schoolyr"    value="{{ yr_filter }}">
-                <input type="text" name="search" class="search-field-box form-control"
-                       placeholder="Search by SSID, incident ID or infraction"
-                       value="{{ request.args.get('search', '') }}">
-                <button type="submit" class="btn bg-gradient-main search-button-box shadow-dark">Search</button>
-                <a href="{{ url_for('routes.incidents') }}" type="button" class="btn reset-button-box shadow-dark">Reset</a>
-              </form>
-            </div>
-          </div>
+<div class="page">
+  {{ page_header('Incidents', '{:,} incident{} found'.format(total, '' if total == 1 else 's')) }}
 
-          <div class="row justify-content-between">
-            {% set my_sites = ([current_user.site] + current_user.sites) | unique(attribute='id') | list %}
-            {% if current_user.has_all_site_access %}
-            <div class="col mb-4">
-              <label class="filter-labels text-sm mb-0">Filter By Site</label>
-              <form method="get" class="d-flex">
-                <input type="hidden" name="search"      value="{{ request.args.get('search', '') }}">
-                <input type="hidden" name="type_filter" value="{{ type_filter }}">
-                <input type="hidden" name="schoolyr"    value="{{ yr_filter }}">
-                <select name="site_filter" class="form-select-box form-select" onchange="this.form.submit()">
-                  <option value="">All Sites</option>
-                  {% for s in sites %}
-                  <option value="{{ s }}" {% if site_filter == s %}selected{% endif %}>{{ s }}</option>
-                  {% endfor %}
-                </select>
-              </form>
-            </div>
-            {% elif my_sites|length > 1 %}
-            <!-- Incident.site stores the site acronym, not the numeric id, so
-                 the picker uses each assigned site's acronym as its value. -->
-            <div class="col mb-4">
-              <label class="filter-labels text-sm mb-0">Filter By Site</label>
-              <form method="get" class="d-flex">
-                <input type="hidden" name="search"      value="{{ request.args.get('search', '') }}">
-                <input type="hidden" name="type_filter" value="{{ type_filter }}">
-                <input type="hidden" name="schoolyr"    value="{{ yr_filter }}">
-                <select name="site_filter" class="form-select-box form-select" onchange="this.form.submit()">
-                  {% for s in my_sites %}
-                  <option value="{{ s.site_acronyms }}" {% if site_filter == s.site_acronyms %}selected{% endif %}>{{ s.site_name }}</option>
-                  {% endfor %}
-                </select>
-              </form>
-            </div>
-            {% endif %}
-            <div class="col mb-4">
-              <label class="filter-labels text-sm mb-0">Filter By Type</label>
-              <form method="get" class="d-flex">
-                <input type="hidden" name="search"      value="{{ request.args.get('search', '') }}">
-                <input type="hidden" name="site_filter" value="{{ site_filter }}">
-                <input type="hidden" name="schoolyr"    value="{{ yr_filter }}">
-                <select name="type_filter" class="form-select-box form-select" onchange="this.form.submit()">
-                  <option value="">All Types</option>
-                  <option value="major" {% if type_filter == 'major' %}selected{% endif %}>Major</option>
-                  <option value="minor" {% if type_filter == 'minor' %}selected{% endif %}>Minor</option>
-                </select>
-              </form>
-            </div>
-          </div>
-        </div>
-        <!-- end search box -->
+  <div class="toolbar">
+    <form method="get" role="search">
+      <input type="hidden" name="schoolyr" value="{{ yr_filter }}">
+      {{ search_box('Search by SSID, incident ID or infraction', search) }}
+      {# Incident.site holds the site acronym, not the numeric id. #}
+      {% if current_user.has_all_site_access %}
+      <select name="site_filter" class="ui-select" aria-label="Filter by site" onchange="this.form.submit()">
+        <option value="">All sites</option>
+        {% for s in sites %}<option value="{{ s }}" {% if site_filter == s %}selected{% endif %}>{{ s }}</option>{% endfor %}
+      </select>
+      {% elif my_sites | length > 1 %}
+      <select name="site_filter" class="ui-select" aria-label="Filter by site" onchange="this.form.submit()">
+        {% for s in my_sites %}<option value="{{ s.site_acronyms }}" {% if site_filter == s.site_acronyms %}selected{% endif %}>{{ s.site_name }}</option>{% endfor %}
+      </select>
+      {% else %}<input type="hidden" name="site_filter" value="{{ site_filter }}">
+      {% endif %}
+      {{ filter_select('type_filter', 'type', [('major', 'Major'), ('minor', 'Minor')], type_filter, 'All types') }}
+    </form>
+    {% if search or type_filter or request.args.get('site_filter') %}<a class="chips-clear" href="{{ url_for('routes.incidents') }}">Clear filters</a>{% endif %}
+  </div>
 
-        <div class="table-per-page-section mt-4">
-          <div class="row justify-content-between align-items-center">
-            <div class="col-4">
-              <form method="get" class="d-flex">
-                <label for="per_page">Items per page: </label>
-                <select name="per_page" id="per_page" class="per-page-drop" onchange="this.form.submit()">
-                  <option value="10" {% if per_page == 10 %}selected{% endif %}>10</option>
-                  <option value="25" {% if per_page == 25 %}selected{% endif %}>25</option>
-                  <option value="50" {% if per_page == 50 %}selected{% endif %}>50</option>
-                </select>
-              </form>
-            </div>
-            <div class="col-auto text-end">
-              <span class="text-sm text-muted"><strong>{{ total }}</strong> incident{{ 's' if total != 1 else '' }} found</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Table -->
-        <div class="table-responsive">
-          <table class="table align-items-center mb-0 table-striped">
-            <thead>
-              <tr>
-                <th class="text-uppercase text-xxs font-weight-bolder">Incident ID</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">SSID</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">Site</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">Date</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">Day</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">Time</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">Type</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">Infraction</th>
-                <th class="text-uppercase text-xxs font-weight-bolder text-center">Susp. Days</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for inc in incidents %}
-              <tr class="table-highlight-row">
-                <td><p class="text-xs font-weight-bolder mb-0"  style="color:#000 !important;">{{ inc.incident_id or '—' }}</p></td>
-                <td class="text-center">
-                  {% set sid = ssid_to_id.get(inc.sisid) %}
-                  {% if sid %}
-                  <a href="{{ url_for('routes.student_details', student_id=sid) }}"
-                     class="text-xs font-weight-bold text-dark text-decoration-none ssid-link">{{ inc.sisid }}</a>
-                  {% else %}
-                  <p class="text-xs font-weight-bold mb-0">{{ inc.sisid or '—' }}</p>
-                  {% endif %}
-                </td>
-                <td class="text-center"><span class="text-secondary text-xs font-weight-bold">{{ inc.site or '—' }}</span></td>
-                <td class="text-center"><p class="text-xs font-weight-bold mb-0">{{ inc.incident_date.strftime('%m/%d/%Y') if inc.incident_date else '—' }}</p></td>
-                <td class="text-center"><p class="text-xs mb-0">{{ inc.day_of_week or '—' }}</p></td>
-                <td class="text-center"><p class="text-xs mb-0">{{ inc.incident_time or '—' }}</p></td>
-                <td class="text-center">
-                  {% if inc.major %}
-                  <span class="badge badge-sm bg-danger">Major</span>
-                  {% elif inc.minor %}
-                  <span class="badge badge-sm bg-warning text-dark">Minor</span>
-                  {% else %}
-                  <span class="text-muted text-xs">—</span>
-                  {% endif %}
-                </td>
-                <td class="text-center">
-                  <p class="text-xs font-weight-bold mb-0">{{ inc.major or inc.minor or '—' }}</p>
-                </td>
-                <td class="text-center">
-                  <p class="text-xs font-weight-bold mb-0">
-                    {% if inc.suspended_days %}{{ inc.suspended_days }}{% else %}—{% endif %}
-                  </p>
-                </td>
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-
-        <nav aria-label="Page navigation">
-          <ul class="pagination">{{ pagination.links }}</ul>
-        </nav>
-
-      </div>
+  <div class="panel panel--table">
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col">Incident ID</th>
+            <th scope="col">SSID</th>
+            <th scope="col">Site</th>
+            <th scope="col">Date</th>
+            <th scope="col">Day</th>
+            <th scope="col">Time</th>
+            <th scope="col">Type</th>
+            <th scope="col">Infraction</th>
+            <th scope="col" class="num">Suspended days</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for inc in incidents %}
+          {% set sid = ssid_to_id.get(inc.sisid) %}
+          <tr>
+            <td class="fw-semibold">{{ inc.incident_id or '—' }}</td>
+            <td>{% if sid %}<a href="{{ url_for('routes.student_details', student_id=sid) }}">{{ inc.sisid }}</a>{% else %}{{ inc.sisid or '—' }}{% endif %}</td>
+            <td>{{ inc.site or '—' }}</td>
+            <td>{{ inc.incident_date.strftime('%m/%d/%Y') if inc.incident_date else '—' }}</td>
+            <td>{{ inc.day_of_week or '—' }}</td>
+            <td>{{ inc.incident_time or '—' }}</td>
+            <td>{% if inc.major %}{{ tag('Major', 'critical') }}{% elif inc.minor %}{{ tag('Minor', 'warning') }}{% else %}—{% endif %}</td>
+            <td>{{ inc.major or inc.minor or '—' }}</td>
+            <td class="num">{{ inc.suspended_days or '—' }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="9">{{ empty_state('No incidents found', 'Try fewer filters, or another school year or site.') }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
     </div>
+    {{ table_foot(pagination, per_page, incidents | length, total, {'search': search, 'site_filter': site_filter, 'type_filter': type_filter, 'schoolyr': yr_filter}) }}
   </div>
 </div>
 

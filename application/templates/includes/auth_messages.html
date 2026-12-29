@@ -1,0 +1,5 @@
+<div aria-live="polite">
+  {% for category, message in get_flashed_messages(with_categories=true) %}
+  <div class="callout callout--{{ {'danger': 'critical', 'success': 'good', 'info': 'info'}.get(category, 'warning') }}" role="alert">{{ message }}</div>
+  {% endfor %}
+</div>

@@ -1,20 +1,9 @@
-<!--
-=========================================================
-* TrackITk12
-=========================================================
-
-* Product Page: 
-* Licensed under MIT GNU v3.0
-
-=========================================================
--->
-
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ current_page_name }}</title>
+    <title>{{ current_page_name or 'AnalyticsK12' }}</title>
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/favicon.png') }}">
   <!-- Material Icons -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -24,9 +13,14 @@
   <link id="pagestyle" href="{{ url_for('static', filename='css/bootstrap.min.css') }}" rel="stylesheet" />
   <link id="pagestyle" href="{{ url_for('static', filename='css/style.css') }}" rel="stylesheet" />
   <link href="{{ url_for('static', filename='css/dashboards.css') }}" rel="stylesheet" />
+  <link href="{{ url_for('static', filename='css/components.css') }}" rel="stylesheet" />
+  <script>
+    // Icon-only sidebar, applied before the first paint so the page doesn't jump.
+    try { if (localStorage.getItem('sidebar-mini') === '1') document.documentElement.classList.add('sidebar-mini'); } catch (e) {}
+  </script>
 </head>
-<body class="g-sidenav-show  bg-gray-100">
-    <a href="#content" class="visually-hidden-focusable">Skip to main content</a>
+<body class="app">
+    <a href="#content" class="app-skip">Skip to main content</a>
 
  <!-- Navigation bar -->
     {% include './includes/nav.html' %}
@@ -50,7 +44,7 @@
     {% with messages = get_flashed_messages(with_categories=true) %}
     {% if messages %}
         {% for category, message in messages %}
-        <div class="warning-message-box border-radius-lg alert alert-{{ 'danger' if category == 'danger' else 'success' if category == 'success' else 'info' if category == 'info' else 'warning' }} alert-dismissible text-white fade show mb-2" role="alert">
+        <div class="warning-message-box border-radius-lg alert alert-{{ 'danger' if category == 'danger' else 'success' if category == 'success' else 'info' if category == 'info' else 'warning' }} alert-dismissible fade show mb-2" role="alert">
             <span>{{ message }}</span>
             <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
         </div>
@@ -69,7 +63,8 @@
         top navbar/breadcrumbs and closed in footer.html — this is just the
         inner content wrapper, not a second landmark) -->
     <div id="content">
-        <h1 class="visually-hidden">{{ current_page_name }}</h1>
+        {# Pages with a visible heading (includes/ui.html page_header) empty this block. #}
+        {% block page_h1 %}<h1 class="visually-hidden">{{ current_page_name }}</h1>{% endblock %}
         {% block content %}
         {% endblock %}
     </div>
@@ -100,33 +95,7 @@
 </div>
 
    <!-- About modal -->
-<div class="modal fade" id="aboutModal" tabindex="-1"
-     aria-labelledby="aboutModalTitle" aria-modal="true">
-  <div class="modal-dialog modal-dialog-centered">
-    <div class="modal-content">
-      <div class="modal-header border-0 pb-0">
-        <h5 class="modal-title visually-hidden" id="aboutModalTitle">About AnalyticsK12</h5>
-        <button type="button" class="btn-close ms-auto" data-bs-dismiss="modal" aria-label="Close"></button>
-      </div>
-      <div class="modal-body pt-0 pb-4 px-4 text-center">
-        <div class="about-modal-icon mx-auto mb-3">
-        <img src="{{ url_for('static', filename='img/favicon.png') }}" class="navbar-brand-img" alt="Analyticsk12">
-        </div>
-        <h4 class="fw-bold mb-3">AnalyticsK12</h4>
-        <p class="text-sm text-muted mb-4">
-          A K-12 school district analytics platform that centralizes student demographics, attendance,
-          discipline, grades and graduation progress, English Learner status, MTSS interventions,
-          staffing, and family contact data across multiple school sites.
-        </p>
-        <span class="badge about-modal-version mb-3">Version {{ app_version or 'unknown' }}</span>
-        <p class="text-xs text-muted mb-0">&copy; <span id="about-copy-year"></span> AnalyticsK12. All rights reserved.</p>
-      </div>
-      <div class="modal-footer border-0 pt-0 justify-content-end">
-        <button type="button" class="btn btn-white btn-sm px-4" data-bs-dismiss="modal">Close</button>
-      </div>
-    </div>
-  </div>
-</div>
+{% include './includes/about_modal.html' %}
 
    <!-- footer -->
     {% include './includes/footer.html' %}

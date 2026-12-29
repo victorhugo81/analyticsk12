@@ -1,142 +1,29 @@
-<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
-    <title>AnalyticsK12</title>
-    <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/favicon.png') }}">
-    <!-- Bootstrap CSS -->
-    <link href="{{ url_for('static', filename='css/bootstrap.css') }}" rel="stylesheet">
-    <!-- Custom CSS Files -->
-    <link href="{{ url_for('static', filename='css/style.css') }}" rel="stylesheet">
-  </head>
-  <body>
-
-
-    <section class="ftco-section" role="main">
-      <div class="container">
-        <div class="row justify-content-center">
-          <div class="col-md-12 col-lg-10">
-            <div class="wrap-box d-md-flex">
-
-              <!-- Branding panel -->
-              <div class="text-wrap p-4 p-lg-5 text-center d-flex align-items-center order-md-last">
-                <div class="text w-100">
-                  <h1 class="visually-hidden">AnalyticsK12 — sign in</h1>
-                  <img src="{{ url_for('static', filename='img/logo.png') }}"
-                       class="navbar-brand-img mb-4"
-                       alt="AnalyticsK12">
-                  <h2 class="mb-2">{{ organization_name }}</h2>
-                  <p class="sub-title-login mb-0">District analytics for attendance, discipline, grades, and graduation tracking.</p>
-                </div>
-              </div>
-
-              <!-- Login form panel -->
-              <div class="login-wrap p-4 p-lg-5">
-
-              <!-- Flash messages -->
-              <div aria-live="polite" aria-atomic="false">
-                {% with messages = get_flashed_messages(with_categories=true) %}
-                  {% if messages %}
-                    {% for category, message in messages %}
-                      <div class="warning-message-box border-radius-lg alert alert-{{ 'danger' if category == 'danger' else 'success' if category == 'success' else 'info' if category == 'info' else 'warning' }} alert-dismissible text-white fade show mb-2"
-                           role="alert">
-                        <span>{{ message }}</span>
-                        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                      </div>
-                    {% endfor %}
-                  {% endif %}
-                {% endwith %}
-              </div>
-
-                <div class="d-flex">
-                  <div class="w-100">
-                    <h2 class="mb-1 login-text" id="signin-heading">Sign in</h2>
-                    <p class="text-sm text-muted mb-4">Enter your district credentials to continue.</p>
-                  </div>
-                </div>
-
-                <form method="POST" class="signin-form" aria-labelledby="signin-heading" autocomplete="on">
-                  {{ form.hidden_tag() }}
-
-                  <div class="login-form-group mb-3">
-                    <label class="label" for="email" id="email-label">Email</label>
-                    {{ form.email(class="login-form-control", type="email", autocomplete="username",
-                                  aria_required="true", aria_labelledby="email-label") }}
-                  </div>
-
-                  <div class="login-form-group mb-3">
-                    <label class="label" for="passwordInput" id="password-label">Password</label>
-                    <div class="d-flex align-items-center gap-2">
-                      {{ form.password(class="login-form-control", id="passwordInput", autocomplete="current-password",
-                                       aria_required="true", aria_labelledby="password-label") }}
-                    </div>
-                  </div>
-
-                  <div class="login-form-group">
-                    {{ form.submit(class="form-control login-btn btn btn-primary submit px-3", aria_label="Sign in to your account") }}
-                  </div>
-                </form>
-              </div>
-
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Footer -->
-    <footer class="footer" role="contentinfo">
-      <div class="container-fluid">
-        <div class="row justify-content-end">
-          <div class="col-12 text-end">
-            <div class="copyright text-sm text-muted">
-              <button type="button" class="btn btn-link p-0 text-sm text-muted text-decoration-none"
-                      data-bs-toggle="modal" data-bs-target="#aboutModal">
-                <span class="font-weight-bold">AnalyticsK12</span>
-                &copy; <span id="copy-year"></span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </footer>
-
-    <!-- About modal -->
-    <div class="modal fade" id="aboutModal" tabindex="-1" aria-labelledby="aboutModalTitle" aria-modal="true">
-      <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content">
-          <div class="modal-header border-0 pb-0">
-            <h5 class="modal-title visually-hidden" id="aboutModalTitle">About AnalyticsK12</h5>
-            <button type="button" class="btn-close ms-auto" data-bs-dismiss="modal" aria-label="Close"></button>
-          </div>
-          <div class="modal-body pt-0 pb-4 px-4 text-center">
-            <div class="about-modal-icon mx-auto mb-3">
-              <i class="material-symbols-rounded">insights</i>
-            </div>
-            <h4 class="fw-bold mb-3">AnalyticsK12</h4>
-            <p class="text-sm text-muted mb-4">
-              A K-12 school district analytics platform that centralizes student demographics, attendance,
-              discipline, grades and graduation progress, English Learner status, MTSS interventions,
-              staffing, and family contact data across multiple school sites.
-            </p>
-            <span class="badge about-modal-version mb-3">Version {{ app_version or 'unknown' }}</span>
-            <p class="text-xs text-muted mb-0">&copy; <span id="about-copy-year"></span> AnalyticsK12. All rights reserved.</p>
-          </div>
-          <div class="modal-footer border-0 pt-0 justify-content-end">
-            <button type="button" class="btn btn-white btn-sm px-4" data-bs-dismiss="modal">Close</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <script src="{{ url_for('static', filename='js/core/bootstrap.bundle.min.js') }}"></script>
-    <script>
-      // Copyright year
-      var _year = new Date().getFullYear();
-      document.getElementById('copy-year').textContent = _year;
-      var _aboutYear = document.getElementById('about-copy-year');
-      if (_aboutYear) _aboutYear.textContent = _year;
-    </script>
-  </body>
-</html>
+{% extends 'auth_base.html' %}
+{% block card %}
+{% include 'includes/auth_messages.html' %}
+<h1 class="page-title" id="signin-heading">Sign in</h1>
+<p class="page-desc mb-4">{{ organization_name }}</p>
+<form method="POST" aria-labelledby="signin-heading" autocomplete="on">
+  {{ form.hidden_tag() }}
+  <div class="field">
+    <label for="email">Email</label>
+    {{ form.email(class='ui-input', type='email', autocomplete='username') }}
+  </div>
+  <div class="field">
+    <label for="passwordInput">Password</label>
+    {{ form.password(class='ui-input', id='passwordInput', autocomplete='current-password') }}
+  </div>
+  {{ form.submit(class='btn btn-ui-primary w-100', value='Sign in') }}
+</form>
+{% endblock %}
+{% block below %}
+<p class="auth-note">District analytics for attendance, discipline, grades, and graduation tracking.</p>
+<button type="button" class="auth-about" data-bs-toggle="modal" data-bs-target="#aboutModal">AnalyticsK12 &copy; <span id="copy-year"></span></button>
+{% include 'includes/about_modal.html' %}
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/core/bootstrap.bundle.min.js') }}"></script>
+<script>
+  document.querySelectorAll('#copy-year, #about-copy-year').forEach(function (el) { el.textContent = new Date().getFullYear(); });
+</script>
+{% endblock %}

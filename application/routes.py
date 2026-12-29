@@ -4,7 +4,7 @@ from flask_login import login_user, login_required, logout_user, current_user
 from flask_paginate import Pagination, get_page_args
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
-from .models import User, Role, Site, Notification, Organization, BulkUploadLog, AuditLog, Student, Teacher, Course, Parent, Absence, Incident, Grade, student_course, GraduationRequirement, StudentSubjectCredits, Intervention, Assessment, RiskSnapshot, LetterTemplate, AttendanceLetter
+from .models import User, Role, Site, Notification, Organization, BulkUploadLog, AuditLog, Student, Teacher, Course, Parent, Absence, Incident, Grade, student_course, GraduationRequirement, StudentSubjectCredits, Intervention, Assessment, RiskSnapshot, LetterTemplate, AttendanceLetter, SchoolCalendar
 from .forms import LoginForm, UserForm, RoleForm, SiteForm, NotificationForm, OrganizationForm, EmailConfigForm, StudentForm, TeacherForm, CourseForm, ParentForm, GraduationRequirementForm, InterventionForm
 from .utils import validate_password, validate_file_upload, encrypt_mail_password, decrypt_mail_password, hash_email, hash_ssid, make_ftp_client
 from .email_utils import send_temp_password_email, send_password_updated_email
@@ -635,7 +635,14 @@ def organization():
 
         if existing_organization:
             flash('An organization with that name already exists.', 'danger')
-            return render_template('organization.html', form=form, email_form=email_form, organization=organization)
+            return render_template('organization.html', form=form, email_form=email_form, organization=organization,
+                                   past_years=_past_school_years())
+
+        # Moving on to a new school year: keep the old year's dates for its attendance figures.
+        old_year = organization.current_school_year
+        old_dates = _saved_school_year(old_year) if old_year else None
+        if old_dates and old_year < (form.current_school_year.data or ''):
+            _save_school_calendar(old_year, *old_dates)
 
         # Update organization with form data
         organization.organization_name   = form.organization_name.data
@@ -652,6 +659,7 @@ def organization():
                           form=form,
                           email_form=email_form,
                           organization=organization,
+                          past_years=_past_school_years(),
                           current_path=current_path,
                           current_page_name=current_page_name)
 
@@ -753,6 +761,82 @@ def index():
         current_page_name='Site Home',
         org=org,
     )
+
+
+# ****************** Past School Years *******************************
+_SCHOOLYR_RE = re.compile(r'^(\d{4})-(\d{4})$')
+
+
+def _save_school_calendar(schoolyr, first_day, last_day):
+    """Add or replace the dates for one school year. The caller commits."""
+    row = SchoolCalendar.query.filter_by(schoolyr=schoolyr).first()
+    if row:
+        row.first_day, row.last_day = first_day, last_day
+    else:
+        db.session.add(SchoolCalendar(schoolyr=schoolyr, first_day=first_day, last_day=last_day))
+
+
+def _past_school_years():
+    """Every school year before the current one that has students, absences or saved dates,
+    newest first, with the range of its absence dates as a guide to when school was open."""
+    absences = {yr: (first, last) for yr, first, last in
+                db.session.query(Absence.school_yr, func.min(Absence.abs_date), func.max(Absence.abs_date))
+                .group_by(Absence.school_yr)}
+    saved = {c.schoolyr: c for c in SchoolCalendar.query}
+    years = {yr for (yr,) in db.session.query(Student.schoolyr).distinct()} | set(absences) | set(saved)
+    current = _default_schoolyr()
+    return [{
+        'schoolyr':  yr,
+        'first_day': saved[yr].first_day.isoformat() if yr in saved else '',
+        'last_day':  saved[yr].last_day.isoformat() if yr in saved else '',
+        'absences':  absences.get(yr, (None, None)),
+        'error':     '',
+    } for yr in sorted((y for y in years if y and _SCHOOLYR_RE.match(y) and y < current), reverse=True)]
+
+
+@routes_blueprint.route('/organization/school-dates', methods=['POST'])
+@login_required
+def school_dates():
+    """Save the first and last day of school for past years. A year left blank goes back to
+    the estimate. Nothing is saved if any year has a mistake."""
+    is_admin()
+    organization = Organization.query.get_or_404(1)
+    years = _past_school_years()
+    parsed = {}
+    for row in years:
+        yr = row['schoolyr']
+        row['first_day'] = request.form.get(f'first_{yr}', '').strip()
+        row['last_day']  = request.form.get(f'last_{yr}', '').strip()
+        if not row['first_day'] and not row['last_day']:
+            parsed[yr] = None
+            continue
+        start, end = (int(p) for p in yr.split('-'))
+        try:
+            first, last = (datetime.strptime(row[k], '%Y-%m-%d').date() for k in ('first_day', 'last_day'))
+        except ValueError:
+            row['error'] = 'Enter both dates, or leave both blank.'
+            continue
+        if not datetime(start, 7, 1).date() <= first < last <= datetime(end, 7, 31).date():
+            row['error'] = f'Dates must run from the first to the last day, between July {start} and July {end}.'
+            continue
+        parsed[yr] = (first, last)
+
+    if any(row['error'] for row in years):
+        flash('No dates were saved. Fix the school years marked below.', 'danger')
+        email_form = EmailConfigForm(formdata=None, obj=organization)
+        email_form.mail_password.data = ''
+        return render_template('organization.html', form=OrganizationForm(formdata=None, obj=organization),
+                               email_form=email_form, organization=organization, past_years=years,
+                               current_page_name='Data Integration')
+
+    for yr, dates in parsed.items():
+        if dates:
+            _save_school_calendar(yr, *dates)
+        else:
+            SchoolCalendar.query.filter_by(schoolyr=yr).delete()
+    db.session.commit()
+    flash('Past school years updated.', 'success')
+    return redirect(url_for('routes.organization') + '#past-years')
 
 
 # ****************** Card Visibility *******************************
@@ -1153,6 +1237,72 @@ def _parse_date(s):
         except ValueError:
             continue
     return None
+
+
+def _saved_school_year(schoolyr):
+    """(first_day, last_day) entered in Data Integration for `schoolyr`, or None. The current
+    year's dates are on Organization, past years' in SchoolCalendar (read once per request)."""
+    org = db.session.get(Organization, 1)
+    if (org and org.current_school_year == schoolyr
+            and org.first_school_day and org.last_school_day
+            and org.first_school_day < org.last_school_day):
+        return org.first_school_day, org.last_school_day
+    if 'school_calendars' not in g:
+        g.school_calendars = {c.schoolyr: (c.first_day, c.last_day) for c in SchoolCalendar.query}
+    return g.school_calendars.get(schoolyr)
+
+
+def _school_year_bounds(start_year):
+    """(first_day, last_day) of the school year starting in `start_year`: the dates entered in
+    Data Integration, else an estimate of Aug 25 to Jun 10."""
+    return (_saved_school_year(f'{start_year}-{start_year + 1}')
+            or (datetime(start_year, 8, 25).date(), datetime(start_year + 1, 6, 10).date()))
+
+
+_YEAR_END_EXIT_WINDOW = timedelta(days=30)
+
+
+def _enrollment_dates(schoolyr, on_date=None):
+    """(entered_by, still_there_on) for counting who was enrolled in `schoolyr` on `on_date`
+    (default today). A date after the year ended means the end of that year. Many student
+    information systems give every student an exit date when the year closes, so for a finished
+    year, exits in the last 30 days count as year-end exits, not as students who left."""
+    on_date = on_date or datetime.now().date()
+    try:
+        last_day = _school_year_bounds(int((schoolyr or '').split('-')[0]))[1]
+    except ValueError:
+        return on_date, on_date
+    if on_date <= last_day:
+        return on_date, on_date
+    return last_day, last_day - _YEAR_END_EXIT_WINDOW
+
+
+def _enrolled_in_year(schoolyr, on_date=None):
+    """Filter conditions for students enrolled in `schoolyr` (see _enrollment_dates). Doesn't
+    filter on Student.schoolyr itself."""
+    entered_by, still_there_on = _enrollment_dates(schoolyr, on_date)
+    return (db.or_(Student.enter_date.is_(None), Student.enter_date <= entered_by),
+            db.or_(Student.exit_date.is_(None),  Student.exit_date  >= still_there_on))
+
+
+def _filter_by_status(query, status, schoolyr, on_date=None):
+    """Apply the Students filter (active / inactive / all) for the selected school year."""
+    if status == 'active':
+        return query.filter(*_enrolled_in_year(schoolyr, on_date))
+    if status == 'inactive':
+        return query.filter(Student.exit_date.isnot(None),
+                            Student.exit_date < _enrollment_dates(schoolyr, on_date)[1])
+    return query
+
+
+@routes_blueprint.app_template_global()
+def student_status(student):
+    """Active/Inactive for a student's year row, by the same rule as _filter_by_status().
+    Student.status compares with today only, so it calls finished years Inactive."""
+    entered_by, still_there_on = _enrollment_dates(student.schoolyr)
+    active = ((student.enter_date is None or student.enter_date <= entered_by)
+              and (student.exit_date is None or student.exit_date >= still_there_on))
+    return 'Active' if active else 'Inactive'
 
 
 def _count_weekdays(start, end):
@@ -3619,7 +3769,6 @@ def students():
     gender_filters  = [s.strip() for s in request.args.getlist('gender') if s.strip()]
     status_filter   = session.get('active_status_filter', 'active')
     schoolyr_filter = session.get('active_schoolyr', '')
-    today           = datetime.now().date()
 
     _SUBGROUP_LABELS = {
         'homeless':           'Homeless / Dwelling',
@@ -3633,16 +3782,7 @@ def students():
     }
 
     query = Student.query
-    if status_filter == 'active':
-        query = query.filter(
-            db.or_(Student.enter_date.is_(None), Student.enter_date <= today),
-            db.or_(Student.exit_date.is_(None),  Student.exit_date  >= today),
-        )
-    elif status_filter == 'inactive':
-        query = query.filter(
-            Student.exit_date.isnot(None),
-            Student.exit_date < today,
-        )
+    query = _filter_by_status(query, status_filter, schoolyr_filter)
     if search:
         query = query.filter(
             db.or_(Student.first_name.ilike(f'%{search}%'),
@@ -3722,16 +3862,9 @@ def students_export_csv():
     english_status  = request.args.get('english_status', '').strip()
     status_filter   = session.get('active_status_filter', 'active')
     schoolyr_filter = session.get('active_schoolyr', '')
-    today           = datetime.now().date()
 
     query = Student.query
-    if status_filter == 'active':
-        query = query.filter(
-            db.or_(Student.enter_date.is_(None), Student.enter_date <= today),
-            db.or_(Student.exit_date.is_(None),  Student.exit_date  >= today),
-        )
-    elif status_filter == 'inactive':
-        query = query.filter(Student.exit_date.isnot(None), Student.exit_date < today)
+    query = _filter_by_status(query, status_filter, schoolyr_filter)
     if search:
         query = query.filter(db.or_(
             Student.first_name.ilike(f'%{search}%'),
@@ -3788,7 +3921,7 @@ def students_export_csv():
             'Yes' if s.migrant else 'No',
             'Yes' if s.dwelling else 'No',
             'Yes' if s.sed504  else 'No',
-            s.site.site_name, s.schoolyr or '', s.status,
+            s.site.site_name, s.schoolyr or '', student_status(s),
         ]])
     db.session.add(AuditLog(
         user_id=current_user.id,
@@ -4098,18 +4231,7 @@ def demographics():
     ref_date = snap_date or datetime.now().date()
 
     def _date_filter(q):
-        if status_filter == 'active':
-            return q.filter(
-                db.or_(Student.enter_date.is_(None), Student.enter_date <= ref_date),
-                db.or_(Student.exit_date.is_(None),  Student.exit_date  >= ref_date),
-            )
-        elif status_filter == 'inactive':
-            return q.filter(
-                Student.exit_date.isnot(None),
-                Student.exit_date < ref_date,
-            )
-        # 'all' — no date-based status restriction
-        return q
+        return _filter_by_status(q, status_filter, yr_filter, ref_date)
 
     base = _date_filter(Student.query)
     if site_filter:
@@ -4212,17 +4334,7 @@ def enrollment():
     ref_date = snap_date or _date.today()
 
     def _status_filter(q):
-        if status_filter == 'active':
-            return q.filter(
-                db.or_(Student.enter_date.is_(None), Student.enter_date <= ref_date),
-                db.or_(Student.exit_date.is_(None),  Student.exit_date  >= ref_date),
-            )
-        elif status_filter == 'inactive':
-            return q.filter(
-                Student.exit_date.isnot(None),
-                Student.exit_date < ref_date,
-            )
-        return q
+        return _filter_by_status(q, status_filter, yr_filter, ref_date)
 
     base = _status_filter(Student.query)
     if site_filter:
@@ -4242,8 +4354,12 @@ def enrollment():
     # Max students per course
     course_enrollment_q = (
         db.session.query(Course.id, func.count(Student.id).label('cnt'))
-        .join(Course.active_students)
-        .filter(Course.status == 'Active')
+        .join(student_course, student_course.c.course_id == Course.id)
+        .join(Student, Student.id == student_course.c.student_id)
+        .filter(Course.status == 'Active',
+                # Year-end leave dates count as still in the class, like year-end exits.
+                db.or_(student_course.c.leave_date.is_(None),
+                       student_course.c.leave_date >= _enrollment_dates(yr_filter)[1]))
     )
     if yr_filter:  # a section holds every year's student rows; count this year's only
         course_enrollment_q = course_enrollment_q.filter(Student.schoolyr == yr_filter)
@@ -4274,24 +4390,14 @@ def enrollment():
         ('504 Plan',               sed504_count,  pct(sed504_count)),
     ]
 
-    # Year-over-year enrollment — active students as of June 30 of each year, no session filters
-    import re as _re
-    def _yr_end(yr_str):
-        m = _re.match(r'\d{4}-(\d{4})', yr_str)
-        end_yr = int(m.group(1)) if m else _date.today().year
-        return min(_date(end_yr, 6, 30), _date.today())
-
+    # Year-over-year enrollment — students enrolled now, or at the end of each finished year
     all_yrs = sorted(set(
         r[0] for r in db.session.query(Student.schoolyr)
         .filter(Student.schoolyr.isnot(None), Student.schoolyr != '').all()
     ))
     yoy_rows = []
     for yr in all_yrs:
-        yr_ref = _yr_end(yr)
-        cnt = (Student.query
-               .filter(Student.schoolyr == yr)
-               .filter(db.or_(Student.exit_date.is_(None), Student.exit_date >= yr_ref))
-               .count())
+        cnt = Student.query.filter(Student.schoolyr == yr, *_enrolled_in_year(yr)).count()
         yoy_rows.append((yr, cnt))
 
     yoy_labels = [r[0] for r in yoy_rows]
@@ -4308,7 +4414,11 @@ def enrollment():
             idx = yrs.index(yr_filter)
             if idx > 0:
                 prev_yr    = yrs[idx - 1]
-                prev_total = yoy_dict[prev_yr]
+                # Same site and Students filter as this year's total
+                prev_q = _filter_by_status(Student.query, status_filter, prev_yr).filter(Student.schoolyr == prev_yr)
+                if site_filter:
+                    prev_q = prev_q.filter(Student.site_id == site_filter)
+                prev_total = prev_q.count()
                 yoy_change = total - prev_total
                 yoy_change_pct = round(yoy_change / prev_total * 100, 1) if prev_total else None
 
@@ -4319,8 +4429,8 @@ def enrollment():
 
     prev_grade_dict = {}
     if prev_yr:
-        prev_grade_q = (db.session.query(Student.grade, func.count(Student.id))
-                        .filter(Student.schoolyr == prev_yr))
+        prev_grade_q = _filter_by_status(db.session.query(Student.grade, func.count(Student.id)),
+                                         status_filter, prev_yr).filter(Student.schoolyr == prev_yr)
         if site_filter:
             prev_grade_q = prev_grade_q.filter(Student.site_id == site_filter)
         prev_grade_dict = {r[0]: r[1] for r in prev_grade_q.group_by(Student.grade).all()}
@@ -4353,11 +4463,12 @@ def enrollment():
         site_base = site_base.filter(Student.schoolyr == yr_filter)
     curr_site_rows = site_base.group_by(Site.id, Site.site_acronyms).order_by(Site.site_acronyms).all()
 
-    # Previous year enrollment by site (no status filter for historical data)
+    # Previous year enrollment by site
     prev_site_dict = {}
     if prev_yr:
-        prev_site_q = (db.session.query(Site.site_acronyms, func.count(Student.id))
-                       .join(Student, Site.id == Student.site_id)
+        prev_site_q = (_filter_by_status(db.session.query(Site.site_acronyms, func.count(Student.id))
+                                         .join(Student, Site.id == Student.site_id),
+                                         status_filter, prev_yr)
                        .filter(Student.schoolyr == prev_yr)
                        .group_by(Site.id, Site.site_acronyms).all())
         prev_site_dict = {r[0]: r[1] for r in prev_site_q}
@@ -4514,12 +4625,7 @@ def _compute_ews_rows(schoolyr, students):
 
 
 def _active_students_query(schoolyr, today=None):
-    today = today or datetime.now().date()
-    return Student.query.filter(
-        db.or_(Student.enter_date.is_(None), Student.enter_date <= today),
-        db.or_(Student.exit_date.is_(None),  Student.exit_date  >= today),
-        Student.schoolyr == schoolyr,
-    )
+    return Student.query.filter(*_enrolled_in_year(schoolyr, today), Student.schoolyr == schoolyr)
 
 
 def _snapshot_schoolyr():
@@ -4813,17 +4919,14 @@ def _grad_year_progress(schoolyr, today=None):
     """How much of `schoolyr`'s credits should have been posted by `today`: 0 before the first
     semester's grades are in, 0.5 after mid-year, 1 once the year is over (any past year).
     Credits post at term ends, not daily, so this steps rather than ramping. Uses the
-    Organization calendar for the current school year; any other year is estimated as
-    Aug 15 to Jun 10. Each step waits two weeks after the term ends for grades to be posted."""
+    dates entered in Data Integration, else an estimate of Aug 15 to Jun 10. Each step waits two weeks after the term ends for grades to be posted."""
     today = today or datetime.now().date()
     try:
         start_yr, end_yr = (int(p) for p in (schoolyr or '').split('-'))
     except ValueError:
         return 1.0
-    first, last = datetime(start_yr, 8, 15).date(), datetime(end_yr, 6, 10).date()
-    org = db.session.get(Organization, 1)
-    if org and org.current_school_year == schoolyr and org.first_school_day and org.last_school_day:
-        first, last = org.first_school_day, org.last_school_day
+    first, last = (_saved_school_year(schoolyr)
+                   or (datetime(start_yr, 8, 15).date(), datetime(end_yr, 6, 10).date()))
     if today >= last + _GRAD_GRADE_POSTING_GRACE:
         return 1.0
     if today >= first + (last - first) / 2 + _GRAD_GRADE_POSTING_GRACE:
@@ -5134,7 +5237,6 @@ def graduation_status():
     site_filter   = session.get('active_site_filter', '')
     status_filter = request.args.get('status_filter', '').strip()
     grade_filter  = request.args.get('grade_filter', '').strip()
-    today         = datetime.now().date()
     page, per_page, offset = _page_args()
 
     org = db.session.get(Organization, 1)
@@ -5163,10 +5265,9 @@ def graduation_status():
 
     site_track = {s.id: s.grad_track for s in Site.query.with_entities(Site.id, Site.grad_track).all()}
 
-    # Base student query — active HS students only
+    # Base student query — HS students enrolled now, or at the end of a finished year
     sq = Student.query.filter(
-        db.or_(Student.enter_date.is_(None), Student.enter_date <= today),
-        db.or_(Student.exit_date.is_(None),  Student.exit_date  >= today),
+        *_enrolled_in_year(yr_filter),
         Student.grade.in_(_GRAD_HS_GRADES),
     )
     if yr_filter:
@@ -5584,14 +5685,7 @@ def swd_dashboard():
     ref_date = snap_date or datetime.now().date()
 
     def _date_filter(q):
-        if status_filter == 'active':
-            return q.filter(
-                db.or_(Student.enter_date.is_(None), Student.enter_date <= ref_date),
-                db.or_(Student.exit_date.is_(None),  Student.exit_date  >= ref_date),
-            )
-        elif status_filter == 'inactive':
-            return q.filter(Student.exit_date.isnot(None), Student.exit_date < ref_date)
-        return q
+        return _filter_by_status(q, status_filter, yr_filter, ref_date)
 
     # Total enrollment (for % context)
     enrollment_base = _date_filter(Student.query)
@@ -5709,14 +5803,7 @@ def el_progress_dashboard():
     ref_date = snap_date or datetime.now().date()
 
     def _date_filter(q):
-        if status_filter == 'active':
-            return q.filter(
-                db.or_(Student.enter_date.is_(None), Student.enter_date <= ref_date),
-                db.or_(Student.exit_date.is_(None),  Student.exit_date  >= ref_date),
-            )
-        elif status_filter == 'inactive':
-            return q.filter(Student.exit_date.isnot(None), Student.exit_date < ref_date)
-        return q
+        return _filter_by_status(q, status_filter, yr_filter, ref_date)
 
     enrollment_base = _date_filter(Student.query)
     if site_filter:
@@ -5947,14 +6034,12 @@ def _chronic_absenteeism_rate(schoolyr, site_filter=None, extra_filter=None):
     dicts (see _site_rate_rows) sorted by rate descending.
     """
     from collections import defaultdict
-    from datetime import date as _date, timedelta
 
     if not schoolyr or '-' not in schoolyr:
         return None, 0, 0, []
 
     start_year   = int(schoolyr.split('-')[0])
-    school_start = _date(start_year, 8, 25)
-    school_end   = _date(start_year + 1, 6, 10)
+    school_start, school_end = _school_year_bounds(start_year)
 
     student_q = Student.query.filter(Student.schoolyr == schoolyr)
     if site_filter:
@@ -6084,14 +6169,12 @@ def _student_indicator_flags(schoolyr, site_filter=None, extra_columns=()):
     _EQUITY_SUBGROUPS, ethnicity, and any `extra_columns` (Student attributes) requested.
     Returns ([], []) when the school year is missing or malformed.
     """
-    from datetime import date as _date, timedelta
 
     if not schoolyr or '-' not in schoolyr:
         return [], []
 
     start_year   = int(schoolyr.split('-')[0])
-    school_start = _date(start_year, 8, 25)
-    school_end   = _date(start_year + 1, 6, 10)
+    school_start, school_end = _school_year_bounds(start_year)
 
     student_q = Student.query.filter(Student.schoolyr == schoolyr)
     if site_filter:
@@ -6784,12 +6867,8 @@ def absenteeism():
     from datetime import date as _date
     today = _date.today()
     student_base = Student.query
-    status_filter = session.get('active_status_filter', 'active')
-    if status_filter == 'active':
-        student_base = student_base.filter(
-            db.or_(Student.enter_date.is_(None), Student.enter_date <= today),
-            db.or_(Student.exit_date.is_(None),  Student.exit_date  >= today),
-        )
+    if session.get('active_status_filter', 'active') == 'active':
+        student_base = student_base.filter(*_enrolled_in_year(yr_filter, snap_date))
     if site_filter:
         student_base = student_base.filter(Student.site_id == site_filter)
     if yr_filter:
@@ -6797,13 +6876,14 @@ def absenteeism():
     total_students = student_base.count()
     avg_absences_per_student = round(total_absences / total_students, 1) if total_students else 0.0
 
-    # School days elapsed (approx: weekdays since Aug 25 of the start year)
+    # School days elapsed (approx: weekdays since the first day of school), up to the As of
+    # date if one is set, since base_q() leaves out later absences too
     if yr_filter and '-' in yr_filter:
         start_year = int(yr_filter.split('-')[0])
     else:
         start_year = today.year if today.month >= 8 else today.year - 1
-    school_start = _date(start_year, 8, 25)
-    ref_end      = today if today <= _date(start_year + 1, 6, 10) else _date(start_year + 1, 6, 10)
+    school_start, school_end = _school_year_bounds(start_year)
+    ref_end      = min(today, school_end, snap_date or today)
     school_days  = max(_count_weekdays(school_start, ref_end), 1)
 
     total_possible  = total_students * school_days
@@ -6811,18 +6891,21 @@ def absenteeism():
 
     # Chronic absenteeism — per student (ssid), classified against each student's own
     # enrolled days (not a blanket school_days figure), matching /absences' methodology
-    # exactly so the KPI counts here match what clicking through shows.
+    # exactly so the KPI counts here match what clicking through shows (unless an As of
+    # date is set, which /absences doesn't use).
     ssid_rows = (base_q()
                  .with_entities(Absence.ssid_hash, func.count(Absence.id).label('cnt'))
                  .group_by(Absence.ssid_hash).all())
 
     _abs_ssids = {r.ssid_hash for r in ssid_rows if r.ssid_hash}
+    # A student has one row per school year, so these lookups must use the selected year's row.
     _stu_enroll = {}
     if _abs_ssids:
         _stu_enroll = {
             s.ssid_hash: s for s in Student.query
                 .with_entities(Student.ssid_hash, Student.enter_date, Student.exit_date)
-                .filter(Student.ssid_hash.in_(_abs_ssids)).all()
+                .filter(Student.ssid_hash.in_(_abs_ssids),
+                        *([Student.schoolyr == yr_filter] if yr_filter else [])).all()
         }
 
     def _enrolled_days(s):
@@ -6885,7 +6968,8 @@ def absenteeism():
                 '700':'White','900':'Two or More Races'}
     ssid_eth = {s.ssid_hash: s.ethnicity for s in
                 Student.query.with_entities(Student.ssid_hash, Student.ethnicity)
-                .filter(Student.ssid_hash.in_(_abs_ssids)).all()} if _abs_ssids else {}
+                .filter(Student.ssid_hash.in_(_abs_ssids),
+                        *([Student.schoolyr == yr_filter] if yr_filter else [])).all()} if _abs_ssids else {}
     eth_dict = defaultdict(int)
     for r in ssid_rows:
         eth = ssid_eth.get(r.ssid_hash, None)
@@ -6980,8 +7064,8 @@ def attendance_rates():
         start_year = int(yr_filter.split('-')[0])
     else:
         start_year = today.year if today.month >= 8 else today.year - 1
-    school_start = _date(start_year, 8, 25)
-    ref_end      = today if today <= _date(start_year + 1, 6, 10) else _date(start_year + 1, 6, 10)
+    school_start, school_end = _school_year_bounds(start_year)
+    ref_end      = min(today, school_end)
     school_days  = max(_count_weekdays(school_start, ref_end), 1)
 
     # Absence counts per SSID
@@ -7015,7 +7099,9 @@ def attendance_rates():
             db.session.query(student_course.c.course_id, Student.ssid_hash)
             .join(Student, Student.id == student_course.c.student_id)
             .filter(student_course.c.course_id.in_(course_ids),
-                    student_course.c.leave_date.is_(None),
+                    # Year-end leave dates count as still in the class, like year-end exits.
+                    db.or_(student_course.c.leave_date.is_(None),
+                           student_course.c.leave_date >= _enrollment_dates(yr_filter)[1]),
                     *([Student.schoolyr == yr_filter] if yr_filter else []))
             .all()
         )
@@ -7048,16 +7134,16 @@ def attendance_rates():
 
     # KPI summary
     all_rows       = [r for rows in grades_data.values() for r in rows]
-    enrolled_q = Student.query.filter(
-        db.or_(Student.enter_date.is_(None), Student.enter_date <= today),
-        db.or_(Student.exit_date.is_(None),  Student.exit_date  >= today),
-    )
+    enrolled_q = Student.query.filter(*_enrolled_in_year(yr_filter))
     if yr_filter:
         enrolled_q = enrolled_q.filter(Student.schoolyr == yr_filter)
     if site_filter:
         enrolled_q = enrolled_q.filter(Student.site_id == site_filter)
-    total_enrolled = enrolled_q.count()
-    total_absences = sum(r['absences'] for r in all_rows)
+    # Count each student's absences once. Summing the course rows would count them again for
+    # every class the student takes.
+    enrolled_ssids = [h for (h,) in enrolled_q.with_entities(Student.ssid_hash).all()]
+    total_enrolled = len(enrolled_ssids)
+    total_absences = sum(ssid_abs.get(h, 0) for h in enrolled_ssids if h)
     possible_all   = total_enrolled * school_days
     overall_att    = round((possible_all - total_absences) / possible_all * 100, 1) if possible_all else 100.0
     # Best grade
@@ -7124,6 +7210,8 @@ def absences():
     # Demographic filters — resolve matching SSIDs via Student table
     if subgroups or english_status or gender_filters:
         stu_q = Student.query.with_entities(Student.ssid_hash).filter(Student.ssid_hash.isnot(None))
+        if yr_filter:
+            stu_q = stu_q.filter(Student.schoolyr == yr_filter)
         if english_status:
             stu_q = stu_q.filter(Student.english_status.in_(english_status))
         if gender_filters:
@@ -7186,20 +7274,20 @@ def absences():
                          .with_entities(Student.ssid_hash, Student.id, Student.first_name,
                                         Student.last_name, Student.grade, Student.site_id,
                                         Student.enter_date, Student.exit_date, Student.student_id)
-                         .filter(Student.ssid_hash.in_(all_ssids)).all())
+                         .filter(Student.ssid_hash.in_(all_ssids),
+                                 *([Student.schoolyr == yr_filter] if yr_filter else [])).all())
         stu_info = {s.ssid_hash: s for s in stu_info_rows}
     else:
         stu_info = {}
 
     # School year window for enrolled days calculation
-    from datetime import date as _date
     _today = datetime.now().date()
     if yr_filter and '-' in yr_filter:
         _yr_start = int(yr_filter.split('-')[0])
     else:
         _yr_start = _today.year if _today.month >= 8 else _today.year - 1
-    _school_start = _date(_yr_start, 8, 25)
-    _school_end   = min(_today, _date(_yr_start + 1, 6, 10))
+    _school_start, _school_end = _school_year_bounds(_yr_start)
+    _school_end = min(_today, _school_end)
 
     def _enrolled_days(s):
         eff_start = max(s.enter_date, _school_start) if s.enter_date else _school_start
@@ -7300,15 +7388,16 @@ def discipline_dashboard():
     incident_hashes = {hash_ssid(i.sisid, _secret_key) for i in all_inc if i.sisid}
     students_all = (Student.query
                      .with_entities(Student.ssid_hash, Student.gender, Student.grade)
-                     .filter(Student.ssid_hash.in_(incident_hashes)).all()) if incident_hashes else []
+                     .filter(Student.ssid_hash.in_(incident_hashes),
+                             *([Student.schoolyr == yr_filter] if yr_filter else [])).all()) if incident_hashes else []
     hash_gender = {s.ssid_hash: s.gender for s in students_all}
     hash_grade  = {s.ssid_hash: s.grade  for s in students_all}
 
-    # Incident rate per 100 enrolled students
-    enrolled_q = Student.query.filter(
-        db.or_(Student.enter_date.is_(None), Student.enter_date <= datetime.now().date()),
-        db.or_(Student.exit_date.is_(None),  Student.exit_date  >= datetime.now().date()),
-    )
+    # Incident rate per 100 students enrolled at any time in the year, the same denominator as
+    # _suspension_rate(). Don't filter on exit_date: a year-end exit date would empty past years.
+    enrolled_q = Student.query
+    if yr_filter:
+        enrolled_q = enrolled_q.filter(Student.schoolyr == yr_filter)
     if site_filter:
         enrolled_q = enrolled_q.filter(Student.site_id == site_filter)
     total_enrolled  = enrolled_q.count() or 1
@@ -7888,11 +7977,10 @@ def calpads_compliance():
     # school days in the year; more recorded absence rows than that is a data-integrity
     # red flag (duplicate import, wrong school year on the row, bad date range), not a
     # real attendance pattern, and CALPADS SIRS submissions can reject on it.
-    from datetime import date as _date
     total_school_days = None
     if schoolyr and '-' in schoolyr:
         _start_year = int(schoolyr.split('-')[0])
-        total_school_days = max(_count_weekdays(_date(_start_year, 8, 25), _date(_start_year + 1, 6, 10)), 1)
+        total_school_days = max(_count_weekdays(*_school_year_bounds(_start_year)), 1)
 
     over_days_count, over_days_stu = 0, []
     if total_school_days:

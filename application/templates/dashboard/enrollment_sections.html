@@ -1,0 +1,76 @@
+{# Seats left in each active section, by site. Shared by enrollment_k6/_ms/_hs, which set page_title. #}
+{% extends 'base.html' %}
+{% from 'includes/ui.html' import page_header, panel_head, kpi, tag, empty_state %}
+{% block page_h1 %}{% endblock %}
+{% block content %}
+
+{% macro seats(n) %}<span class="{{ 'text-status-critical' if n < 0 else 'text-status-good' if n > 0 else 'text-muted' }} fw-semibold">{{ n }}</span>{% endmacro %}
+
+<div class="page">
+  {{ page_header(page_title, 'Seats left in each active class section, by site.') }}
+
+  <div class="toolbar">
+    <span class="field-label" id="grade-label">Grade</span>
+    <nav class="choice-row" aria-labelledby="grade-label">
+      {% for g in all_grades %}
+      <a href="{{ url_for(request.endpoint, grade=g) }}" class="choice{{ ' is-on' if g == grade_filter }}" {% if g == grade_filter %}aria-current="true"{% endif %}>{{ g }}</a>
+      {% endfor %}
+    </nav>
+  </div>
+
+  <div class="kpi-grid kpi-grid--flow">
+    {{ kpi('Capacity, grade ' ~ grade_filter, total_capacity) }}
+    {{ kpi('Enrolled', total_enrolled) }}
+    {{ kpi('Available', total_available, tone='good' if total_available > 0 else 'critical') }}
+  </div>
+
+  {% if site_data %}
+  <div class="dash-grid dash-grid--2">
+    {% for site in site_data %}
+    <section class="panel">
+      {{ panel_head(site.site_name) }}
+      <div class="table-box">
+        <table class="data-table data-table--plain">
+          <thead>
+            <tr>
+              <th scope="col">Teacher / section</th>
+              <th scope="col">Type</th>
+              <th scope="col" class="num">Enrolled</th>
+              <th scope="col" class="num">Capacity</th>
+              <th scope="col" class="num">Available</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in site.rows %}
+            <tr>
+              <td>
+                {% if row.teacher_id %}<a href="{{ url_for('routes.teacher_details', teacher_id=row.teacher_id) }}">{{ row.teacher }}</a>
+                {% else %}<span class="fw-semibold">{{ row.teacher }}</span>{% endif %}
+                <span class="sub"><a class="fw-normal text-muted" href="{{ url_for('routes.course_details', course_id=row.course_id) }}">{{ row.section_id }}</a></span>
+              </td>
+              <td>{{ tag(row.inst, 'info' if row.inst == 'SDC' else '') }}</td>
+              <td class="num">{{ row.totals }}</td>
+              <td class="num">{{ row.capacity }}</td>
+              <td class="num">{{ seats(row.available) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colspan="2">Total</td>
+              <td class="num">{{ site.total }}</td>
+              <td></td>
+              <td class="num">{{ seats(site.available) }}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="panel">{{ empty_state('No active courses for grade ' ~ grade_filter, 'Pick another grade, or change the Site filter.') }}</div>
+  {% endif %}
+</div>
+
+{% endblock %}

@@ -1,111 +1,33 @@
 {% extends 'base.html' %}
+{% from 'includes/ui.html' import page_header, field, form_section, form_actions %}
+{% block page_h1 %}{% endblock %}
 {% block content %}
 
-<div class="row">
-    <div class="col-12">
-        <div class="main-card-box card my-4">
-            <div class="card-header p-0 position-relative mt-n4 z-index-2">
-                <div class="bg-gradient-main shadow-dark border-radius-lg pt-4 pb-3">
-                    <h2 class="text-white text-capitalize ps-3">Edit Site</h2>
-                </div>
-            </div>
-            <div class="card-body px-4 pb-4">
-                <form method="POST" action="{{ url_for('routes.edit_site', site_id=site.id) }}">
-                    {{ form.hidden_tag() }}
-
-                    <!-- Sticky action bar -->
-                    <div class="col-12 d-flex justify-content-end align-items-center sticky-top bg-white py-2 mb-4 border-bottom">
-                        <div class="d-flex gap-2 mt-3">
-                            {{ form.submit(class="btn bg-gradient-main") }}
-                            <a type="button" class="btn reset-button-box shadow-dark" href="/sites">Back</a>
-                        </div>
-                    </div>
-
-                    <!-- Section: Identification -->
-                    <p class="text-uppercase text-sm text-muted fw-bold mb-2 mt-3">Identification</p>
-                    <hr class="mt-0 mb-3">
-                    <div class="row g-3">
-                        <div class="col-12 col-sm-6 col-lg-4">
-                            <span aria-hidden="true" class="text-danger ms-1">*</span>
-                            {{ form.site_name.label(class="form-label") }}
-                            {{ form.site_name(class="form-control") }}
-                        </div>
-                        <div class="col-12 col-sm-6 col-lg-4">
-                            <span aria-hidden="true" class="text-danger ms-1">*</span>
-                            {{ form.site_type.label(class="form-label") }}
-                            {{ form.site_type(class="form-control") }}
-                        </div>
-                        <div class="col-12 col-sm-6 col-lg-4">
-                            <span aria-hidden="true" class="text-danger ms-1">*</span>
-                            {{ form.grad_track.label(class="form-label") }}
-                            {{ form.grad_track(class="form-control") }}
-                        </div>
-                        <div class="col-12 col-sm-6 col-lg-4">
-                            <span aria-hidden="true" class="text-danger ms-1">*</span>
-                            {{ form.site_code.label(class="form-label") }}
-                            {{ form.site_code(class="form-control") }}
-                        </div>
-                        <div class="col-12 col-sm-6 col-lg-4">
-                            <span aria-hidden="true" class="text-danger ms-1">*</span>
-                            {{ form.site_cds.label(class="form-label") }}
-                            {{ form.site_cds(class="form-control") }}
-                        </div>
-                        <div class="col-12 col-sm-6 col-lg-4">
-                            <span aria-hidden="true" class="text-danger ms-1">*</span>
-                            {{ form.site_acronyms.label(class="form-label") }}
-                            {{ form.site_acronyms(class="form-control") }}
-                        </div>
-                    </div>
-
-                    <!-- Section: Location -->
-                    <p class="text-uppercase text-sm text-muted fw-bold mb-2 mt-5">Location</p>
-                    <hr class="mt-0 mb-3">
-                    <div class="row g-3">
-                        <div class="col-12">
-                            <span aria-hidden="true" class="text-danger ms-1">*</span>
-                            {{ form.site_address.label(class="form-label") }}
-                            {{ form.site_address(class="form-control") }}
-                        </div>
-                        <div class="col-12 col-sm-6 col-lg-4">
-                            {{ form.site_city.label(class="form-label") }}
-                            {{ form.site_city(class="form-control") }}
-                        </div>
-                        <div class="col-12 col-sm-6 col-lg-4">
-                            {{ form.site_state.label(class="form-label") }}
-                            {{ form.site_state(class="form-control") }}
-                        </div>
-                        <div class="col-12 col-sm-6 col-lg-4">
-                            {{ form.site_zip.label(class="form-label") }}
-                            {{ form.site_zip(class="form-control") }}
-                        </div>
-                    </div>
-
-                    <!-- Section: Principal -->
-                    <p class="text-uppercase text-sm text-muted fw-bold mb-2 mt-5">Principal</p>
-                    <hr class="mt-0 mb-3">
-                    <div class="row g-3">
-                        <div class="col-12 col-sm-6 col-lg-3">
-                            {{ form.principal_first_name.label(class="form-label") }}
-                            {{ form.principal_first_name(class="form-control") }}
-                        </div>
-                        <div class="col-12 col-sm-6 col-lg-3">
-                            {{ form.principal_last_name.label(class="form-label") }}
-                            {{ form.principal_last_name(class="form-control") }}
-                        </div>
-                        <div class="col-12 col-sm-6 col-lg-3">
-                            {{ form.principal_email.label(class="form-label") }}
-                            {{ form.principal_email(class="form-control") }}
-                        </div>
-                        <div class="col-12 col-sm-6 col-lg-3">
-                            {{ form.principal_phone.label(class="form-label") }}
-                            {{ form.principal_phone(class="form-control") }}
-                        </div>
-                    </div>
-
-                </form>
-            </div>
-        </div>
-    </div>
+<div class="page">
+  {{ page_header('Edit site' if site else 'Add site', site.site_name if site else '') }}
+  <form method="POST" class="panel form-panel">
+    {{ form.hidden_tag() }}
+    {% call form_section('Identification', 'Names and codes used to match imported files to this site.') %}
+      {{ field(form.site_name) }}
+      {{ field(form.site_type) }}
+      {{ field(form.grad_track) }}
+      {{ field(form.site_code) }}
+      {{ field(form.site_cds) }}
+      {{ field(form.site_acronyms) }}
+    {% endcall %}
+    {% call form_section('Location') %}
+      {{ field(form.site_address, wide=true) }}
+      {{ field(form.site_city) }}
+      {{ field(form.site_state) }}
+      {{ field(form.site_zip) }}
+    {% endcall %}
+    {% call form_section('Principal') %}
+      {{ field(form.principal_first_name, label='First name') }}
+      {{ field(form.principal_last_name, label='Last name') }}
+      {{ field(form.principal_email, label='Email') }}
+      {{ field(form.principal_phone, label='Phone') }}
+    {% endcall %}
+    {{ form_actions(form.submit, url_for('routes.sites')) }}
+  </form>
 </div>
-
 {% endblock %}

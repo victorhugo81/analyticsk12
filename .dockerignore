@@ -16,3 +16,4 @@ application/static/uploads
 *.log
 *.pem
 *.key
+screenshots

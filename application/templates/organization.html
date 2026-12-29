@@ -1,461 +1,162 @@
 {% extends 'base.html' %}
+{% from 'includes/ui.html' import page_header, field, form_section, form_actions, switch, checkbox %}
+{% block page_h1 %}{% endblock %}
 {% block content %}
 
-<div class="row">
-  <div class="col-12">
-    <div class="main-card-box card my-4">
+{% macro files(names) %}Needs {% for n in names.split() %}<code>{{ n }}</code>{{ ', ' if not loop.last }}{% endfor %}{% endmacro %}
+<div class="page">
+  {% call page_header('Data integration', 'District settings, email delivery and dashboard visibility.') %}
+    <a href="{{ url_for('routes.upload_users') }}" class="btn btn-ui-primary"><i class="material-symbols-rounded" aria-hidden="true">upload_file</i> Bulk upload</a>
+  {% endcall %}
 
-      <div class="card-header p-0 position-relative mt-n4 z-index-2">
-        <div class="bg-gradient-main custom-title-card">
-          <h2 class="text-white text-capitalize ps-3"><i class="material-symbols-rounded opacity-5">database</i> Data Integration</h2>
-        </div>
+  <form method="POST" action="{{ url_for('routes.organization', organization_id=organization.id) }}" class="panel form-panel mb-4" id="organization">
+    {{ form.csrf_token }}
+    {% call form_section('General') %}{{ field(form.organization_name, wide=true) }}{% endcall %}
+    {% call form_section('Academic calendar') %}
+      {{ field(form.current_school_year, 'Used as the default school year for data imports.', wide=true, placeholder='2024-2025') }}
+      {{ field(form.first_school_day) }}
+      {{ field(form.last_school_day) }}
+    {% endcall %}
+    {{ form_actions(form.submit, url_for('routes.organization')) }}
+  </form>
+
+  {% if past_years %}
+  <form method="POST" action="{{ url_for('routes.school_dates') }}" class="panel form-panel mb-4" id="past-years">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <section class="form-section">
+      <div>
+        <h2 class="panel-title">Past school years</h2>
+        <p class="panel-sub">Used to count school days in past attendance figures. A year left blank uses August 25 to June 10.</p>
       </div>
-
-      <div class="card-body px-0 pb-2">
-
-        <div class="container-fluid my-3 py-3">
-
-        <!-- General Settings -->
-        <div class="card mb-4" id="organization">
-          <div class="card-body">
-            <h3 class="bg-gradient-main custom-title-card px-3"><span class="text-white">General Settings</span></h3>
-            <form method="POST" action="{{ url_for('routes.organization', organization_id=organization.id) }}">
-              {{ form.csrf_token }}
-              <div class="input-group input-group-outline my-3 pt-4">
-                {{ form.organization_name.label }}
-                {{ form.organization_name(class="form-control") }}
-              </div>
-
-              <p class="text-xs text-uppercase fw-bold text-muted mb-3">Academic Calendar</p>
-              <div class="input-group input-group-outline my-3">
-                {{ form.current_school_year.label(class="form-label") }}
-                {{ form.current_school_year(class="form-control", placeholder="2024-2025") }}
-              </div>
-              <div class="form-text text-xs text-muted mb-3" style="margin-top:-0.75rem;">Used as the default school year for data imports.</div>
-              <div class="row g-3 mb-3">
-                <div class="col-12 col-md-6">
-                  <div class="input-group input-group-outline">
-                    {{ form.first_school_day.label(class="form-label") }}
-                    {{ form.first_school_day(class="form-control") }}
-                  </div>
-                </div>
-                <div class="col-12 col-md-6">
-                  <div class="input-group input-group-outline">
-                    {{ form.last_school_day.label(class="form-label") }}
-                    {{ form.last_school_day(class="form-control") }}
-                  </div>
-                </div>
-              </div>
-              <div class="input-group input-group-outline justify-content-end gap-2">
-                {{ form.submit(class="btn bg-gradient-main add-table-button shadow-dark") }}
-                <a type="button" class="btn reset-button-box shadow-dark" href="{{ url_for('routes.organization') }}">Cancel</a>
-              </div>
-            </form>
-          </div>
-        </div>
-        <!-- End General Settings -->
-
-        <!-- Email Configuration -->
-        <div class="card mb-4" id="email-config">
-          <div class="card-body">
-            <h3 class="bg-gradient-main custom-title-card px-3"><span class="text-white">Email Configuration</span></h3>
-            <p class="text-sm text-muted mb-3 pt-4">Configure the SMTP settings used to send ticket notifications. TLS and SSL are mutually exclusive — use TLS (port 587) or SSL (port 465), not both.</p>
-            <form method="POST" action="{{ url_for('routes.email_config') }}">
-              {{ email_form.csrf_token }}
-              <div class="row">
-                <div class="col-md-8">
-                  <div class="input-group input-group-outline my-3">
-                    {{ email_form.mail_server.label }}
-                    {{ email_form.mail_server(class="form-control", placeholder="e.g. smtp.gmail.com") }}
-                  </div>
-                </div>
-                <div class="col-md-4">
-                  <div class="input-group input-group-outline my-3">
-                    {{ email_form.mail_port.label }}
-                    {{ email_form.mail_port(class="form-control", placeholder="e.g. 587 or 465") }}
-                  </div>
-                </div>
-              </div>
-              <div class="row">
-                <div class="col-md-6">
-                  <div class="input-group input-group-outline my-3">
-                    {{ email_form.mail_username.label }}
-                    {{ email_form.mail_username(class="form-control", placeholder="sender@example.com") }}
-                  </div>
-                </div>
-                <div class="col-md-6">
-                  <div class="input-group input-group-outline my-3">
-                    {{ email_form.mail_password.label }}
-                    {{ email_form.mail_password(class="form-control", placeholder="Leave blank to keep existing password") }}
-                  </div>
-                </div>
-              </div>
-              <div class="input-group input-group-outline my-3">
-                {{ email_form.mail_default_sender.label }}
-                {{ email_form.mail_default_sender(class="form-control", placeholder="sender@example.com") }}
-              </div>
-              <div class="d-flex gap-4 my-3">
-                <div class="form-check">
-                  <input class="form-check-input" type="checkbox" id="mail_use_tls"
-                         name="mail_use_tls" {% if email_form.mail_use_tls.data %}checked{% endif %}>
-                  <label class="form-check-label" for="mail_use_tls">Use TLS (STARTTLS)</label>
-                </div>
-                <div class="form-check">
-                  <input class="form-check-input" type="checkbox" id="mail_use_ssl"
-                         name="mail_use_ssl" {% if email_form.mail_use_ssl.data %}checked{% endif %}>
-                  <label class="form-check-label" for="mail_use_ssl">Use SSL</label>
-                </div>
-              </div>
-              <div class="input-group input-group-outline justify-content-end gap-2">
-                {{ email_form.submit_email(class="btn bg-gradient-main add-table-button shadow-dark px-3") }}
-                <a type="button" class="btn reset-button-box shadow-dark" href="{{ url_for('routes.organization') }}">Cancel</a>
-              </div>
-            </form>
-          </div>
-        </div>
-        <!-- End Email Configuration -->
-
-        <!-- Test Email -->
-        <div class="card mb-4">
-          <div class="card-body">
-            <h3 class="bg-gradient-main custom-title-card px-3"><span class="text-white">Send Test Email</span></h3>
-            <p class="text-sm text-muted mb-3 pt-4">Verify your SMTP configuration by sending a test email.</p>
-            <div class="row align-items-end">
-              <div class="col-md-8">
-                <div class="input-group input-group-outline my-3">
-                  <label class="form-label">Recipient Email</label>
-                  <input type="email" id="testRecipient" class="form-control" placeholder="recipient@example.com">
-                </div>
-              </div>
-              <div class="col-md-auto mb-3">
-                <button type="button" class="btn bg-gradient-main add-table-button shadow-dark" id="sendTestEmail">Send Test Email</button>
-              </div>
-            </div>
-            <div id="testEmailResult" class="mt-2" style="display:none;"></div>
-          </div>
-        </div>
-        <!-- End Test Email -->
-
-        <!-- Bulk Upload -->
-        <div class="card mb-4" id="bulk-upload">
-          <div class="card-body">
-            <h3 class="bg-gradient-main custom-title-card px-3"><span class="text-white">Bulk Upload</span></h3>
-            <p class="text-sm text-muted mb-3 pt-4">Upload a CSV file to create or update multiple users at once.</p>
-            <a href="{{ url_for('routes.upload_users') }}" class="btn bg-gradient-main add-table-button shadow-dark mb-0">
-              <i class="material-symbols-rounded position-relative me-1" style="font-size:1rem; vertical-align:middle;">upload_file</i>
-              Bulk Upload
-            </a>
-          </div>
-        </div>
-        <!-- End Bulk Upload -->
-
-        <!-- Dashboard Card Visibility -->
-        <div class="card mb-4" id="dashboard-cards">
-          <div class="card-body">
-            <h3 class="bg-gradient-main custom-title-card px-3"><span class="text-white">Dashboard Cards</span></h3>
-            <p class="text-sm text-muted mb-4 pt-4">Toggle which cards are visible on the main dashboard.</p>
-            <form method="POST" action="{{ url_for('routes.card_visibility') }}">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-
-              <p class="text-xs fw-bold text-uppercase text-muted mb-2">Student Data</p>
-              <div class="row g-3 mb-4">
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">groups</i>
-                      <span class="text-sm">Demographics</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_demographics" id="show_demographics"
-                             {% if organization.show_demographics %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>demographics.csv</code></p>
-                </div>
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">event_available</i>
-                      <span class="text-sm">Absenteeism</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_absenteeism" id="show_absenteeism"
-                             {% if organization.show_absenteeism %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>absences.csv</code></p>
-                </div>
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">gavel</i>
-                      <span class="text-sm">Discipline</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_discipline" id="show_discipline"
-                             {% if organization.show_discipline %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>behavioral_incidents.csv</code></p>
-                </div>
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">accessibility_new</i>
-                      <span class="text-sm">SWD</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_swd" id="show_swd"
-                             {% if organization.show_swd %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>demographics.csv</code></p>
-                </div>
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">translate</i>
-                      <span class="text-sm">EL Progress</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_el_progress" id="show_el_progress"
-                             {% if organization.show_el_progress %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>demographics.csv</code></p>
-                </div>
-
-              </div>
-
-              <p class="text-xs fw-bold text-uppercase text-muted mb-2">Enrollment &amp; Attendance</p>
-              <div class="row g-3 mb-4">
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">how_to_reg</i>
-                      <span class="text-sm">Registration</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_registration" id="show_registration"
-                             {% if organization.show_registration %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">No file yet &mdash; coming soon</p>
-                </div>
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">school</i>
-                      <span class="text-sm">Enrollment</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_enrollment" id="show_enrollment"
-                             {% if organization.show_enrollment %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>demographics.csv</code>, <code>master_schedule.csv</code></p>
-                </div>
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">fact_check</i>
-                      <span class="text-sm">Attendance Rates</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_attendance_rates" id="show_attendance_rates"
-                             {% if organization.show_attendance_rates %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>absences.csv</code>, <code>students_schedule.csv</code></p>
-                </div>
-
-              </div>
-
-              <p class="text-xs fw-bold text-uppercase text-muted mb-2">Student Outcomes</p>
-              <div class="row g-3 mb-4">
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">crisis_alert</i>
-                      <span class="text-sm">Early Warning System</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_early_warning" id="show_early_warning"
-                             {% if organization.show_early_warning %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>absences.csv</code>, <code>behavioral_incidents.csv</code>, <code>grades.csv</code></p>
-                </div>
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">verified_user</i>
-                      <span class="text-sm">CALPADS Compliance</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_calpads" id="show_calpads"
-                             {% if organization.show_calpads %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>demographics.csv</code></p>
-                </div>
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">school</i>
-                      <span class="text-sm">Graduation Status</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_graduation" id="show_graduation"
-                             {% if organization.show_graduation %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>grades.csv</code>, <code>master_schedule.csv</code></p>
-                </div>
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">military_tech</i>
-                      <span class="text-sm">Credits Required to Graduate</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="grad_auto_calculate_credits" id="grad_auto_calculate_credits"
-                             {% if organization.grad_auto_calculate_credits %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Uses <a href="{{ url_for('routes.graduation_settings') }}">Graduation Settings</a></p>
-                </div>
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">balance</i>
-                      <span class="text-sm">Equity Gaps</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_equity_gaps" id="show_equity_gaps"
-                             {% if organization.show_equity_gaps %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>demographics.csv</code>, <code>absences.csv</code>, <code>behavioral_incidents.csv</code></p>
-                </div>
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">quiz</i>
-                      <span class="text-sm">Assessments</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_assessments" id="show_assessments"
-                             {% if organization.show_assessments %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>assessments.csv</code></p>
-                </div>
-
-                <div class="col-sm-6">
-                  <div class="d-flex align-items-center justify-content-between border rounded-3 px-3 py-2">
-                    <div class="d-flex align-items-center gap-2">
-                      <i class="material-symbols-rounded text-muted" style="font-size:1.1rem;">assignment</i>
-                      <span class="text-sm">LCAP Metrics</span>
-                    </div>
-                    <div class="form-check form-switch mb-0 ms-3 flex-shrink-0">
-                      <input class="form-check-input" type="checkbox" role="switch"
-                             name="show_lcap" id="show_lcap"
-                             {% if organization.show_lcap %}checked{% endif %}>
-                    </div>
-                  </div>
-                  <p class="text-xs text-muted mb-0 mt-1 ms-1">Needs <code>demographics.csv</code>, <code>absences.csv</code>, <code>behavioral_incidents.csv</code>, <code>assessments.csv</code>, <code>grades.csv</code></p>
-                </div>
-
-              </div>
-
-              <div class="input-group justify-content-end gap-2">
-                <button type="submit" class="btn bg-gradient-main add-table-button shadow-dark">Save</button>
-                <a type="button" class="btn reset-button-box shadow-dark" href="{{ url_for('routes.organization') }}">Cancel</a>
-              </div>
-            </form>
-          </div>
-        </div>
-        <!-- End Dashboard Card Visibility -->
-
-        </div>
-
+      <div class="table-scroll">
+        <table class="data-table data-table--plain">
+          <thead>
+            <tr>
+              <th scope="col">School year</th>
+              <th scope="col">First day of school</th>
+              <th scope="col">Last day of school</th>
+              <th scope="col">First and last absence on file</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for y in past_years %}
+            {% set invalid = 'aria-invalid="true" aria-describedby="error_' ~ y.schoolyr ~ '"' if y.error else '' %}
+            <tr>
+              <td class="fw-semibold">{{ y.schoolyr }}</td>
+              <td><input type="date" class="ui-input" name="first_{{ y.schoolyr }}" value="{{ y.first_day }}" aria-label="First day of school, {{ y.schoolyr }}" {{ invalid | safe }}></td>
+              <td><input type="date" class="ui-input" name="last_{{ y.schoolyr }}" value="{{ y.last_day }}" aria-label="Last day of school, {{ y.schoolyr }}" {{ invalid | safe }}></td>
+              <td>{% if y.absences[0] %}{{ y.absences[0].strftime('%m/%d/%Y') }} – {{ y.absences[1].strftime('%m/%d/%Y') }}{% else %}—{% endif %}</td>
+            </tr>
+            {% if y.error %}
+            <tr><td colspan="4" class="field-error" id="error_{{ y.schoolyr }}">{{ y.schoolyr }}: {{ y.error }}</td></tr>
+            {% endif %}
+            {% endfor %}
+          </tbody>
+        </table>
       </div>
-    </div>
+    </section>
+    {{ form_actions('Save past years', url_for('routes.organization')) }}
+  </form>
+  {% endif %}
+
+  <form method="POST" action="{{ url_for('routes.email_config') }}" class="panel form-panel mb-4" id="email-config">
+    {{ email_form.csrf_token }}
+    {% call form_section('Email server', 'SMTP settings used to send email. Use TLS (port 587) or SSL (port 465), not both.') %}
+      {{ field(email_form.mail_server, placeholder='e.g. smtp.gmail.com') }}
+      {{ field(email_form.mail_port, placeholder='e.g. 587 or 465') }}
+      {{ field(email_form.mail_username, placeholder='sender@example.com') }}
+      {{ field(email_form.mail_password, placeholder='Leave blank to keep existing password') }}
+      {{ field(email_form.mail_default_sender, wide=true, placeholder='sender@example.com') }}
+      <div class="field--wide d-flex flex-wrap gap-4">
+        {{ checkbox('mail_use_tls', 'Use TLS (STARTTLS)', email_form.mail_use_tls.data) }}
+        {{ checkbox('mail_use_ssl', 'Use SSL', email_form.mail_use_ssl.data) }}
+      </div>
+    {% endcall %}
+    {{ form_actions(email_form.submit_email, url_for('routes.organization')) }}
+  </form>
+
+  <div class="panel form-panel mb-4">
+    {% call form_section('Test email', 'Check the settings above by sending a message.') %}
+      <div class="field field--wide">
+        <label for="testRecipient">Recipient email</label>
+        <div class="input-with-button">
+          <input type="email" id="testRecipient" class="ui-input" placeholder="recipient@example.com">
+          <button type="button" class="btn btn-ui" id="sendTestEmail">Send test email</button>
+        </div>
+        <div id="testEmailResult" class="mt-2" aria-live="polite"></div>
+      </div>
+    {% endcall %}
   </div>
+
+  <form method="POST" action="{{ url_for('routes.card_visibility') }}" class="panel form-panel" id="dashboard-cards">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for group, cards in [
+      ('Student data', [
+        ('show_demographics', 'Demographics', 'groups', 'demographics.csv'),
+        ('show_absenteeism', 'Absenteeism', 'event_available', 'absences.csv'),
+        ('show_discipline', 'Discipline', 'gavel', 'behavioral_incidents.csv'),
+        ('show_swd', 'Students with disabilities', 'accessibility_new', 'demographics.csv'),
+        ('show_el_progress', 'EL progress', 'translate', 'demographics.csv')]),
+      ('Enrollment and attendance', [
+        ('show_enrollment', 'Enrollment', 'school', 'demographics.csv master_schedule.csv'),
+        ('show_attendance_rates', 'Attendance rates', 'fact_check', 'absences.csv students_schedule.csv')]),
+      ('Student outcomes', [
+        ('show_early_warning', 'Early warning system', 'crisis_alert', 'absences.csv behavioral_incidents.csv grades.csv'),
+        ('show_calpads', 'CALPADS compliance', 'verified_user', 'demographics.csv'),
+        ('show_graduation', 'Graduation status', 'school', 'grades.csv master_schedule.csv'),
+        ('show_equity_gaps', 'Equity gaps', 'balance', 'demographics.csv absences.csv behavioral_incidents.csv'),
+        ('show_assessments', 'Assessments', 'quiz', 'assessments.csv'),
+        ('show_lcap', 'LCAP metrics', 'assignment', 'demographics.csv absences.csv behavioral_incidents.csv assessments.csv grades.csv')])
+    ] %}
+    <section class="form-section">
+      <div>
+        <h2 class="panel-title">{{ group }}</h2>
+        <p class="panel-sub">{{ 'Dashboards people can open from the home page.' if loop.first }}</p>
+      </div>
+      <div class="switch-list">
+        {% for name, label, icon, needs in cards %}
+        {{ switch(name, label, organization[name], files(needs) if needs else 'No file yet, coming soon', icon) }}
+        {% endfor %}
+      </div>
+    </section>
+    {% endfor %}
+    <section class="form-section">
+      <div>
+        <h2 class="panel-title">Graduation credits</h2>
+        <p class="panel-sub">Uses <a href="{{ url_for('routes.graduation_settings') }}">Graduation Settings</a></p>
+      </div>
+      <div class="switch-list">
+        {{ switch('grad_auto_calculate_credits', 'Credits required to graduate', organization.grad_auto_calculate_credits, 'Add up the credits of every subject area instead of using a fixed total', 'military_tech') }}
+      </div>
+    </section>
+    {{ form_actions('Save dashboards', url_for('routes.organization')) }}
+  </form>
 </div>
 
 <script>
 document.getElementById('sendTestEmail').addEventListener('click', function () {
-    var recipient = document.getElementById('testRecipient').value.trim();
-    var resultDiv = document.getElementById('testEmailResult');
+  var btn = this, label = btn.textContent, result = document.getElementById('testEmailResult');
+  var recipient = document.getElementById('testRecipient').value.trim();
+  // The message echoes the recipient and raw SMTP errors, so it is set as text, never as HTML.
+  function show(tone, message) {
+    var box = document.createElement('div');
+    box.className = 'callout mb-0 callout--' + tone;
+    box.textContent = message;
+    result.replaceChildren(box);
+  }
+  if (!recipient) { show('warning', 'Please enter a recipient email address.'); return; }
 
-    if (!recipient) {
-        resultDiv.style.display = 'block';
-        resultDiv.innerHTML = '<div class="alert alert-warning">Please enter a recipient email address.</div>';
-        return;
-    }
-
-    var btn = this;
-    btn.disabled = true;
-    btn.textContent = 'Sending…';
-    resultDiv.style.display = 'none';
-
-    var formData = new FormData();
-    formData.append('test_recipient', recipient);
-    formData.append('csrf_token', '{{ csrf_token() }}');
-
-    fetch('{{ url_for("routes.test_email") }}', {
-        method: 'POST',
-        body: formData
-    })
-    .then(function (response) { return response.json(); })
-    .then(function (data) {
-        resultDiv.style.display = 'block';
-        // data.message echoes the recipient and raw SMTP errors — build the alert
-        // with textContent so it's never parsed as HTML.
-        var alertDiv = document.createElement('div');
-        alertDiv.className = 'alert ' + (data.success ? 'alert-success' : 'alert-danger');
-        alertDiv.textContent = data.message;
-        resultDiv.replaceChildren(alertDiv);
-    })
-    .catch(function (err) {
-        resultDiv.style.display = 'block';
-        resultDiv.innerHTML = '<div class="alert alert-danger">An unexpected error occurred.</div>';
-    })
-    .finally(function () {
-        btn.disabled = false;
-        btn.textContent = 'Send Test Email';
-    });
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  result.replaceChildren();
+  var data = new FormData();
+  data.append('test_recipient', recipient);
+  data.append('csrf_token', '{{ csrf_token() }}');
+  fetch('{{ url_for("routes.test_email") }}', { method: 'POST', body: data })
+    .then(function (r) { return r.json(); })
+    .then(function (d) { show(d.success ? 'good' : 'critical', d.message); })
+    .catch(function () { show('critical', 'An unexpected error occurred.'); })
+    .finally(function () { btn.disabled = false; btn.textContent = label; });
 });
 </script>
-
 {% endblock %}

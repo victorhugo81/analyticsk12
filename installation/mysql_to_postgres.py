@@ -21,6 +21,8 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from sqlalchemy import create_engine, func, inspect, select, text
 
 LAST_MYSQL_REVISION = 'b8d4e2f6a1c3'
+# Tables added after the move to Postgres; MySQL never had them.
+POSTGRES_ONLY_TABLES = {'school_calendar'}
 BATCH = 5000
 
 
@@ -56,7 +58,7 @@ def main():
                 sys.exit(f"Postgres already has data in: {', '.join(not_empty)}. "
                          'Import into an empty database.')
 
-            for table in tables:
+            for table in (t for t in tables if t.name not in POSTGRES_ONLY_TABLES):
                 copied = 0
                 rows = src.execution_options(stream_results=True).execute(select(table)).mappings()
                 for batch in rows.partitions(BATCH):

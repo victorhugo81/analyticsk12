@@ -1,55 +1,43 @@
-{# Reusable "accountability rate" indicator card — big % + status badge + YoY change + by-site
-   table. Used by the Chronic Absenteeism Rate (Absenteeism dashboard) and Suspension Rate
-   (Discipline dashboard) indicators. Status/change are pre-computed dicts from _rate_status()/
-   _rate_change() in routes.py — this macro only renders them, no band logic lives here. #}
+{% from 'includes/ui.html' import tag, change as change_tag %}
+{# "Accountability rate" panel: percent, status band, change from last year and a by-site table.
+   Used by Chronic Absenteeism Rate (Absenteeism) and Suspension Rate (Discipline). Status and change
+   come ready-made from _rate_status()/_rate_change() in routes.py; no band logic lives here. #}
+{% set tones = {'red': 'critical', 'orange': 'critical', 'yellow': 'warning', 'green': 'good', 'blue': 'good'} %}
+
 {% macro rate_indicator_card(title, description, indicator_yr, pct, count, total, status, change, site_rows) %}
-<div class="compact-card mb-2">
-  <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
-    <div>
-      <div class="compact-title mb-0">{{ title }} <span class="text-xs text-muted fw-normal">&mdash; {{ indicator_yr or '—' }}</span></div>
-      <p class="text-xs text-muted mb-0" style="max-width:520px;">{{ description }}</p>
-    </div>
-    {% if status %}
-    <div class="d-flex align-items-center gap-2">
-      <span class="badge" style="background:{{ status.color }};font-size:0.72rem;">{{ status.label }}</span>
-      {% if change.direction %}
-      <span class="text-xs fw-bold {{ 'text-danger' if change.direction == 'increased' else 'text-success' if change.direction == 'declined' else 'text-muted' }}">
-        {% if change.direction == 'increased' %}&#9650;{% elif change.direction == 'declined' %}&#9660;{% else %}&#9644;{% endif %}
-        {{ change.label }}{% if change.delta is not none %} ({{ change.delta | abs }} pts){% endif %}
-      </span>
-      {% else %}
-      <span class="text-xs text-muted">{{ change.label }}</span>
-      {% endif %}
-    </div>
-    {% endif %}
+<section class="panel mb-3">
+  <div class="panel-head">
+    <h2 class="panel-title">{{ title }}, {{ indicator_yr or '—' }}</h2>
+    <p class="panel-sub">{{ description }}</p>
   </div>
-
   {% if pct is not none %}
-  <div class="d-flex align-items-baseline gap-2 mb-3">
-    <span class="fw-bold" style="font-size:2rem;color:{{ status.color if status else '#374151' }};">{{ pct }}%</span>
-    <span class="text-sm text-muted">{{ count }} of {{ total }} students district-wide</span>
+  <div class="rate-summary">
+    <span class="rate-value">{{ pct }}%</span>
+    {% if status %}{{ tag(status.label, tones.get(status.key, '')) }}{% endif %}
+    <span class="rate-note">{{ count }} of {{ total }} students district-wide</span>
+    <span class="rate-note">
+      {% if change.direction %}{{ change.label }} from last year{% if change.delta is not none %} {{ change_tag(change.delta, 'down', ' pts') }}{% endif %}
+      {% else %}{{ change.label }}{% endif %}
+    </span>
   </div>
-
   {% if site_rows %}
-  <div class="table-responsive">
-    <table class="table table-sm table-hover align-middle mb-0">
+  <div class="table-box" tabindex="0" role="region" aria-label="{{ title }} by site">
+    <table class="data-table data-table--plain">
       <thead>
         <tr>
-          <th class="text-xs text-uppercase text-muted fw-bold">Site</th>
-          <th class="text-xs text-uppercase text-muted fw-bold text-center">Rate</th>
-          <th class="text-xs text-uppercase text-muted fw-bold text-center">Status</th>
-          <th class="text-xs text-uppercase text-muted fw-bold text-center">Count / Total</th>
+          <th scope="col">Site</th>
+          <th scope="col" class="num">Rate</th>
+          <th scope="col">Status</th>
+          <th scope="col" class="num">Count / total</th>
         </tr>
       </thead>
       <tbody>
         {% for row in site_rows %}
         <tr>
-          <td class="text-sm">{{ row.site_name }}</td>
-          <td class="text-center fw-bold">{{ row.pct }}%</td>
-          <td class="text-center">
-            <span class="badge" style="font-size:0.62rem;background:{{ row.status.color }};">{{ row.status.label }}</span>
-          </td>
-          <td class="text-center text-muted">{{ row.count }} / {{ row.total }}</td>
+          <td>{{ row.site_name }}</td>
+          <td class="num fw-semibold">{{ row.pct }}%</td>
+          <td>{{ tag(row.status.label, tones.get(row.status.key, '')) }}</td>
+          <td class="num">{{ row.count }} / {{ row.total }}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -57,7 +45,7 @@
   </div>
   {% endif %}
   {% else %}
-  <p class="text-sm text-muted mb-0">No data available for this school year.</p>
+  <p class="text-sm mb-0">No data available for this school year.</p>
   {% endif %}
-</div>
+</section>
 {% endmacro %}

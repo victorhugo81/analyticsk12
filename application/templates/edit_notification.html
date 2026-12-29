@@ -1,90 +1,24 @@
 {% extends 'base.html' %}
+{% from 'includes/ui.html' import page_header, field, form_section, form_actions %}
+{% block page_h1 %}{% endblock %}
 {% block content %}
 
-
-    <!-- main content card -->
-<div class="row">
-    <div class="col-12">        
-        <div class="main-card-box card my-4">
-        <div class="card-header p-0 position-relative mt-n4 z-index-2">
-          <div class="bg-gradient-main shadow-dark border-radius-lg pt-4 pb-3">
-            <h2 class="text-white text-capitalize ps-3">Edit Notification</h2>
-          </div>
-        <div class="card-body px-0 pb-2">
-            <br>
-            <div class="row">
-                <div class="col"></div>
-                <div class="col-md-auto"></div>
-    <!-- pause main content card -->
-
-
-
-
-            
-    <!-- form -->
-    <div class="card-body align-items-center"  style="margin-top:-50px;">
-        <div class="container-md align-items-center">
-
-            <form method="POST" action="{{ url_for('routes.edit_notification', notification_id=notification.id) }}">
-                {{ form.hidden_tag() }}
-                <div class="input-group input-group-outline my-3">
-<span aria-hidden="true" class="text-danger ms-1">*</span>
-                    {{ form.msg_name.label(class="form-label") }}
-                    {{ form.msg_name(class="form-control") }}
-                </div>
-                <div class="input-group input-group-outline my-3">
-<span aria-hidden="true" class="text-danger ms-1">*</span>
-                    {{ form.msg_content.label(class="form-label") }}
-                    {{ form.msg_content(class="form-control", style="height: 100px") }}
-                </div>
-
-                
-                <div class="form-check form-switch my-3">
-                    <input 
-                        class="form-check-input" 
-                        type="checkbox" 
-                        id="msg_status" 
-                        name="msg_status"
-                        {% if notification.msg_status == 'Active' %}checked{% endif %}
-                        onchange="updateStatusLabel()">
-                    <label class="form-check-label" id="statusLabel" for="msg_status">
-                        {{ 'Active' if notification.msg_status == 'Active' else 'Inactive' }}
-                    </label>
-                </div>
-                
-
-                <div class="input-group input-group-outline justify-content-end gap-2">
-                    {{ form.submit(class="btn bg-gradient-main")}}
-                    <a type="button" class="btn reset-button-box shadow-dark" href="/notifications">Back</a>
-                    
-                </div>
-            </form>
-            <p>All other messages should be <strong>"Inactive"</strong> before you can <strong>"Activate"</strong> a new message.</p>
-            
+<div class="page">
+  {{ page_header('Edit notification') }}
+  <form method="POST" action="{{ url_for('routes.edit_notification', notification_id=notification.id) }}" class="panel form-panel">
+    {{ form.hidden_tag() }}
+    {% call form_section('Message', 'Shown at the top of every page while it is active.') %}
+      {{ field(form.msg_name, wide=true) }}
+      {{ field(form.msg_content, wide=true, rows=4) }}
+    {% endcall %}
+    {% call form_section('Status', 'Only one notification can be active. Set the others to Inactive before you activate this one.') %}
+      <label class="check-row" for="msg_status">
+        <input class="ui-switch" type="checkbox" role="switch" id="msg_status" name="msg_status" {% if notification.msg_status == 'Active' %}checked{% endif %}
+               onchange="document.getElementById('statusLabel').textContent = this.checked ? 'Active' : 'Inactive'">
+        <span id="statusLabel">{{ 'Active' if notification.msg_status == 'Active' else 'Inactive' }}</span>
+      </label>
+    {% endcall %}
+    {{ form_actions(form.submit, url_for('routes.notifications')) }}
+  </form>
 </div>
-</div>
-<!-- End form -->
-
-
-
-
-<!-- continue main content card -->
-</div>
-</div>
-</div>
-</div>
-<!-- End main content card -->
-
-<!-- tottle button -->
-<script>
-    function updateStatusLabel() {
-        const checkbox = document.getElementById('msg_status');
-        const label = document.getElementById('statusLabel');
-        label.textContent = checkbox.checked ? 'Active' : 'Inactive';
-    }
-    </script>
-
 {% endblock %}
-
-
-

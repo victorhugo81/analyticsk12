@@ -1,0 +1,24 @@
+{# Page without the app shell: sign in, set password, error pages. #}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}AnalyticsK12{% endblock %}</title>
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/favicon.png') }}">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,400,0,0&display=swap">
+  <link href="{{ url_for('static', filename='css/bootstrap.min.css') }}" rel="stylesheet">
+  <link href="{{ url_for('static', filename='css/style.css') }}" rel="stylesheet">
+  <link href="{{ url_for('static', filename='css/components.css') }}" rel="stylesheet">
+</head>
+<body class="auth">
+  <main class="auth-main">
+    <img class="auth-logo" src="{{ url_for('static', filename='img/logo.png') }}" alt="AnalyticsK12">
+    <div class="panel auth-card">
+      {% block card %}{% endblock %}
+    </div>
+    {% block below %}{% endblock %}
+  </main>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

@@ -771,6 +771,16 @@ class RiskSnapshot(db.Model):
     f_count          = db.Column(db.Integer, nullable=False, default=0)
 
 
+class SchoolCalendar(db.Model):
+    """First and last day of school for a past school year. The current year's dates are on
+    Organization; read either through routes._saved_school_year()."""
+    __table_args__ = (db.UniqueConstraint('schoolyr', name='uq_school_calendar_schoolyr'),)
+    id        = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    schoolyr  = db.Column(db.String(9), nullable=False)
+    first_day = db.Column(db.Date, nullable=False)
+    last_day  = db.Column(db.Date, nullable=False)
+
+
 class LetterTemplate(db.Model):
     """Admin-edited wording for an attendance letter tier in one language. When no row exists
     for a (tier, language), routes._DEFAULT_LETTERS supplies the built-in text."""

@@ -1,12 +1,7 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>Something Went Wrong</title>
-</head>
-<body>
-    <h1>Something Went Wrong</h1>
-    <p>An unexpected error occurred while processing your request. It's been logged, and nothing you entered was lost from your session.</p>
-    <a href="{{ url_for('routes.index') }}">Home Page</a>
-</body>
-</html>
+{% extends 'auth_base.html' %}
+{% block title %}Something went wrong | AnalyticsK12{% endblock %}
+{% block card %}
+<h1 class="page-title">Something went wrong</h1>
+<p class="page-desc mb-4">An unexpected error occurred while processing your request. It's been logged, and nothing you entered was lost from your session.</p>
+<a class="btn btn-ui-primary" href="{{ url_for('routes.index') }}">Go to the home page</a>
+{% endblock %}

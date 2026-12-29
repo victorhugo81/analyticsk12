@@ -1,24 +1,11 @@
 
 <!-- footer -->
-<footer class="footer py-3 mt-3" style="border-top: 1px solid var(--color-border);">
-  <div class="container-fluid">
-    <div class="row justify-content-end">
-      <div class="col-12 text-end">
-        <div class="copyright text-xs text-muted">
-          <button type="button" class="btn btn-link p-0 text-xs text-muted text-decoration-none"
-                  data-bs-toggle="modal" data-bs-target="#aboutModal">
-            <span class="font-weight-bold">AnalyticsK12</span>
-            &copy; <span id="footer-copy-year"></span>
-          </button>
-        </div>
-      </div>
-    </div>
-  </div>
+<footer class="app-footer">
+  <button type="button" data-bs-toggle="modal" data-bs-target="#aboutModal">AnalyticsK12 &copy; <span id="footer-copy-year"></span></button>
 </footer>
 
 
 <!-- End footer -->
-</div>
 </main>
 
 
@@ -47,25 +34,6 @@
 <!--   Core JS Files   -->
 <script src="{{ url_for('static', filename='js/core/popper.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/core/bootstrap.min.js') }}"></script>
-<script src="{{ url_for('static', filename='js/plugins/perfect-scrollbar.min.js') }}"></script>
-<script src="{{ url_for('static', filename='js/plugins/smooth-scrollbar.min.js') }}"></script>
-
-<script>
-var win = navigator.platform.indexOf('Win') > -1;
-if (win && document.querySelector('#sidenav-scrollbar')) {
-var options = {
-  damping: '0.5'
-}
-Scrollbar.init(document.querySelector('#sidenav-scrollbar'), options);
-}
-</script>
-<!-- Default As of Date to today if empty -->
-<script>
-(function () {
-  var d = document.getElementById('nav_snap_date');
-  if (d && !d.value) d.value = new Date().toISOString().slice(0, 10);
-})();
-</script>
 
 <!-- Delete confirmation modal controller -->
 <script>
@@ -146,23 +114,7 @@ Scrollbar.init(document.querySelector('#sidenav-scrollbar'), options);
 }());
 </script>
 
-<script src="{{ url_for('static', filename='js/material-dashboard.js') }}"></script>
-
-<!-- Keep the mobile nav toggle's accessible state in sync with the sidebar.
-     The icon shape itself morphs via CSS off .g-sidenav-pinned; this just
-     updates aria-expanded/aria-label for screen readers after
-     toggleSidenav() (in material-dashboard.js) flips that class. -->
-<script>
-(function () {
-  var toggle = document.getElementById('iconNavbarSidenav');
-  if (!toggle) return;
-  toggle.addEventListener('click', function () {
-    var open = document.body.classList.contains('g-sidenav-pinned');
-    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-    toggle.setAttribute('aria-label', open ? 'Close navigation menu' : 'Open navigation menu');
-  });
-})();
-</script>
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>
 
 </html>

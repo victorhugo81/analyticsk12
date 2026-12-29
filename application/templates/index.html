@@ -1,221 +1,48 @@
 {% extends 'base.html' %}
+{% from 'includes/ui.html' import page_header %}
+{% block page_h1 %}{% endblock %}
 {% block content %}
 
-<div class="dashboard-page">
+{% set groups = [
+  ('Student data', [
+    ('demographics', '/demographics', 'groups', 'Demographics', 'Student population and subgroup breakdowns across your district.'),
+    ('absenteeism', '/absenteeism', 'event_available', 'Absenteeism', 'Attendance patterns and chronic absenteeism by site and grade.'),
+    ('discipline', '/discipline', 'gavel', 'Discipline', 'Behavior incidents, suspension data, and disciplinary trends.'),
+    ('swd', '/swd', 'accessibility_new', 'Students with disabilities', 'IEP status, service tracking, and SWD population metrics.'),
+    ('el_progress', url_for('routes.el_progress_dashboard'), 'translate', 'EL progress', 'English Learner status, reclassification rate, and support signals.')]),
+  ('Enrollment and attendance', [
+    ('enrollment', '/enrollment', 'school', 'Enrollment', 'Enrollment counts, year-over-year trends, and projection comparisons.'),
+    ('attendance_rates', '/attendance-rates', 'fact_check', 'Attendance rates', 'School attendance monitoring by site, teacher, and grade.')]),
+  ('Student outcomes', [
+    ('early_warning', url_for('routes.early_warning'), 'crisis_alert', 'Early warning system', 'Identify at-risk students from attendance, behavior, and grade signals.'),
+    ('calpads', url_for('routes.calpads_compliance'), 'verified_user', 'CALPADS compliance', 'Data quality checks against CALPADS submission requirements.'),
+    ('graduation', url_for('routes.graduation_status'), 'school', 'Graduation status', 'Track high school credits completed against graduation requirements.'),
+    ('equity_gaps', url_for('routes.equity_gaps_dashboard'), 'balance', 'Equity gaps', 'Attendance and suspension rate gaps between student groups and the district baseline.'),
+    ('assessments', url_for('routes.assessments_dashboard'), 'quiz', 'Assessments', 'CAASPP, CAST and ELPAC results by grade and student group.'),
+    ('lcap', url_for('routes.lcap_dashboard'), 'assignment', 'LCAP metrics', 'State-priority metrics by student group, with small-group suppression and CSV export.')])
+] %}
+<div class="page">
+  {{ page_header('Welcome back, ' ~ (current_user.first_name | capitalize), "Your district's attendance, discipline, grades and graduation data in one place.") }}
 
-  <!-- Intro — answers what this is, who it's for, and gives a sense of "home" without a card wrapper -->
-  <div class="dashboard-page-header">
-    <h2>Welcome back, {{ current_user.first_name | capitalize }}</h2>
-    <p>AnalyticsK12 brings your district's attendance, discipline, grades, and graduation data into one place. Pick a dashboard below to get started.</p>
-  </div>
-
-  <!-- ── Row 1: Student Data ── -->
-  <p class="dashboard-section-label">Student Data</p>
-  <div class="dashboard-grid mb-4">
-
-    {% if not org or org.show_demographics %}
-    <a href="/demographics" class="dash-card dash-card--demographics">
-    {% else %}
-    <div class="dash-card dash-card--demographics dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">groups</i></div>
-        <div class="dash-card-title">Demographics</div>
-        <div class="dash-card-desc">Student population and subgroup breakdowns across your district.</div>
-        {% if not org or org.show_demographics %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_demographics %}</a>{% else %}</div>{% endif %}
-
-    {% if not org or org.show_absenteeism %}
-    <a href="/absenteeism" class="dash-card dash-card--absenteeism">
-    {% else %}
-    <div class="dash-card dash-card--absenteeism dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">event_available</i></div>
-        <div class="dash-card-title">Absenteeism</div>
-        <div class="dash-card-desc">Attendance patterns and chronic absenteeism by site and grade.</div>
-        {% if not org or org.show_absenteeism %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_absenteeism %}</a>{% else %}</div>{% endif %}
-
-    {% if not org or org.show_discipline %}
-    <a href="/discipline" class="dash-card dash-card--discipline">
-    {% else %}
-    <div class="dash-card dash-card--discipline dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">gavel</i></div>
-        <div class="dash-card-title">Discipline</div>
-        <div class="dash-card-desc">Behavior incidents, suspension data, and disciplinary trends.</div>
-        {% if not org or org.show_discipline %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_discipline %}</a>{% else %}</div>{% endif %}
-
-    {% if not org or org.show_swd %}
-    <a href="/swd" class="dash-card dash-card--swd">
-    {% else %}
-    <div class="dash-card dash-card--swd dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">accessibility_new</i></div>
-        <div class="dash-card-title">Students with Disabilities</div>
-        <div class="dash-card-desc">IEP status, service tracking, and SWD population metrics.</div>
-        {% if not org or org.show_swd %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_swd %}</a>{% else %}</div>{% endif %}
-
-    {% if not org or org.show_el_progress %}
-    <a href="{{ url_for('routes.el_progress_dashboard') }}" class="dash-card dash-card--el-progress">
-    {% else %}
-    <div class="dash-card dash-card--el-progress dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">translate</i></div>
-        <div class="dash-card-title">EL Progress</div>
-        <div class="dash-card-desc">English Learner status, reclassification rate, and support signals.</div>
-        {% if not org or org.show_el_progress %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_el_progress %}</a>{% else %}</div>{% endif %}
-
-  </div>
-
-  <!-- ── Row 2: Enrollment & Attendance ── -->
-  <p class="dashboard-section-label">Enrollment &amp; Attendance</p>
-  <div class="dashboard-grid mb-4">
-
-    {% if not org or org.show_registration %}
-    <a href="/registration" class="dash-card dash-card--registration">
-    {% else %}
-    <div class="dash-card dash-card--registration dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">how_to_reg</i></div>
-        <div class="dash-card-title">Registration</div>
-        <div class="dash-card-desc">Online registration progress, completion rates, and family outreach.</div>
-        {% if not org or org.show_registration %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_registration %}</a>{% else %}</div>{% endif %}
-
-    <!-- Not a single anchor wrapper like the other cards — this one has four
-         distinct destinations (overview + 3 grade bands), so the card is a
-         plain container and each link is its own anchor. -->
-    <div class="dash-card dash-card--enrollment{{ ' dash-card--disabled' if org and not org.show_enrollment else '' }}"
-         {{ 'aria-disabled="true"' if org and not org.show_enrollment else '' }}>
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">school</i></div>
-        <div class="dash-card-title">Enrollment</div>
-        <div class="dash-card-desc">Enrollment counts, year-over-year trends, and projection comparisons.</div>
-        {% if not org or org.show_enrollment %}
-        <a href="/enrollment" class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></a>
-        <div class="dash-card-sublinks">
-          <a href="{{ url_for('routes.enrollment_k6') }}">K&ndash;6</a>
-          <a href="{{ url_for('routes.enrollment_ms') }}">Middle School</a>
-          <a href="{{ url_for('routes.enrollment_hs') }}">High School</a>
+  {% for title, cards in groups %}
+  <section class="home-group">
+    <h2 class="section-title">{{ title }}</h2>
+    <div class="home-grid">
+      {% for key, href, icon, name, desc in cards %}
+      {% set on = not org or org['show_' ~ key] %}
+      <div class="home-card{{ ' is-off' if not on }}">
+        <i class="material-symbols-rounded" aria-hidden="true">{{ icon }}</i>
+        <div>
+          <h3>{% if on %}<a href="{{ href }}">{{ name }}</a>{% else %}{{ name }}{% endif %}</h3>
+          <p>{{ desc if on else 'Not available. An administrator has turned this dashboard off.' }}</p>
+          {% if on and key == 'enrollment' %}
+          <p class="home-sublinks"><a href="{{ url_for('routes.enrollment_k6') }}">K&ndash;6</a> <a href="{{ url_for('routes.enrollment_ms') }}">Middle school</a> <a href="{{ url_for('routes.enrollment_hs') }}">High school</a></p>
+          {% endif %}
         </div>
-        {% endif %}
       </div>
+      {% endfor %}
     </div>
-
-    {% if not org or org.show_attendance_rates %}
-    <a href="/attendance-rates" class="dash-card dash-card--attendance-rates">
-    {% else %}
-    <div class="dash-card dash-card--attendance-rates dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">fact_check</i></div>
-        <div class="dash-card-title">Attendance Rates</div>
-        <div class="dash-card-desc">School attendance monitoring by site, teacher, and grade.</div>
-        {% if not org or org.show_attendance_rates %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_attendance_rates %}</a>{% else %}</div>{% endif %}
-
-  </div>
-
-  <!-- ── Row 3: Student Outcomes ── -->
-  <p class="dashboard-section-label">Student Outcomes</p>
-  <div class="dashboard-grid">
-
-    {% if not org or org.show_early_warning %}
-    <a href="{{ url_for('routes.early_warning') }}" class="dash-card dash-card--early-warning">
-    {% else %}
-    <div class="dash-card dash-card--early-warning dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">crisis_alert</i></div>
-        <div class="dash-card-title">Early Warning System</div>
-        <div class="dash-card-desc">Identify at-risk students from attendance, behavior, and grade signals.</div>
-        {% if not org or org.show_early_warning %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_early_warning %}</a>{% else %}</div>{% endif %}
-
-    {% if not org or org.show_calpads %}
-    <a href="{{ url_for('routes.calpads_compliance') }}" class="dash-card dash-card--calpads">
-    {% else %}
-    <div class="dash-card dash-card--calpads dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">verified_user</i></div>
-        <div class="dash-card-title">CALPADS Compliance</div>
-        <div class="dash-card-desc">Data quality checks against CALPADS submission requirements.</div>
-        {% if not org or org.show_calpads %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_calpads %}</a>{% else %}</div>{% endif %}
-
-    {% if not org or org.show_graduation %}
-    <a href="{{ url_for('routes.graduation_status') }}" class="dash-card dash-card--graduation">
-    {% else %}
-    <div class="dash-card dash-card--graduation dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">school</i></div>
-        <div class="dash-card-title">Graduation Status</div>
-        <div class="dash-card-desc">Track high school credits completed against graduation requirements.</div>
-        {% if not org or org.show_graduation %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_graduation %}</a>{% else %}</div>{% endif %}
-
-    {% if not org or org.show_equity_gaps %}
-    <a href="{{ url_for('routes.equity_gaps_dashboard') }}" class="dash-card dash-card--equity-gaps">
-    {% else %}
-    <div class="dash-card dash-card--equity-gaps dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">balance</i></div>
-        <div class="dash-card-title">Equity Gaps</div>
-        <div class="dash-card-desc">Attendance and suspension rate gaps between student groups and the district baseline.</div>
-        {% if not org or org.show_equity_gaps %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_equity_gaps %}</a>{% else %}</div>{% endif %}
-
-    {% if not org or org.show_assessments %}
-    <a href="{{ url_for('routes.assessments_dashboard') }}" class="dash-card dash-card--assessments">
-    {% else %}
-    <div class="dash-card dash-card--assessments dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">quiz</i></div>
-        <div class="dash-card-title">Assessments</div>
-        <div class="dash-card-desc">CAASPP, CAST and ELPAC results: percent meeting standard, distance from standard, and results by grade and student group.</div>
-        {% if not org or org.show_assessments %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_assessments %}</a>{% else %}</div>{% endif %}
-
-    {% if not org or org.show_lcap %}
-    <a href="{{ url_for('routes.lcap_dashboard') }}" class="dash-card dash-card--lcap">
-    {% else %}
-    <div class="dash-card dash-card--lcap dash-card--disabled" aria-disabled="true">
-    {% endif %}
-      <div class="dash-card-body">
-        <div class="dash-card-icon"><i class="material-symbols-rounded">assignment</i></div>
-        <div class="dash-card-title">LCAP Metrics</div>
-        <div class="dash-card-desc">State-priority metrics by student group for the LCAP, with small-group suppression and CSV export.</div>
-        {% if not org or org.show_lcap %}<span class="dash-card-link">View dashboard <i class="material-symbols-rounded">arrow_forward</i></span>{% endif %}
-      </div>
-    {% if not org or org.show_lcap %}</a>{% else %}</div>{% endif %}
-
-  </div>
-
+  </section>
+  {% endfor %}
 </div>
-
 {% endblock %}
